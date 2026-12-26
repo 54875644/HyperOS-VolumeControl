@@ -1,0 +1,82 @@
+name: Bug 报告
+description: 报告模块运行异常、界面异常或 Hook 失效
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量完整填写以下信息，并先确认 LSPosed 中已启用模块且勾选了“系统界面”和“系统框架”两个作用域。
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 请描述实际发生了什么，以及你期望的行为。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 按音量键呼出音量面板...
+        2. 点击三个点...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: hyperos_version
+    attributes:
+      label: HyperOS 版本
+      placeholder: 例如 3.0.305.0.WPLCNXM.C11
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备型号 / 代号
+      placeholder: 例如 Redmi Turbo 5 Max / dash
+    validations:
+      required: true
+  - type: input
+    id: systemui_version
+    attributes:
+      label: 系统界面版本
+      placeholder: 例如 16.03.251211.r
+    validations:
+      required: true
+  - type: input
+    id: lsposed_version
+    attributes:
+      label: LSPosed 版本 / API
+      placeholder: 例如 LSPosed 1.9.x（API 102）
+    validations:
+      required: true
+  - type: input
+    id: module_version
+    attributes:
+      label: 模块版本
+      placeholder: 例如 v1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: LSPosed 日志
+      description: 请粘贴包含 `VolumeControl` 标签的相关日志（请先开启 LSPosed 详细日志）。
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 检查项
+      options:
+        - label: 已确认 LSPosed 中已启用本模块，并勾选“系统界面”和“系统框架”作用域
+          required: true
+        - label: 已确认安装的是最新 Release 版本
+          required: true
+        - label: 已确认重启过设备或系统界面
+          required: true
+        - label: 日志与描述中不包含签名密钥、账号令牌等敏感信息
+          required: true

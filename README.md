@@ -1,0 +1,140 @@
+# HyperOS VolumeControl
+
+[![Android CI](https://github.com/54875644/HyperOS-VolumeControl/actions/workflows/ci.yml/badge.svg)](https://github.com/54875644/HyperOS-VolumeControl/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/54875644/HyperOS-VolumeControl?display_name=tag)](https://github.com/54875644/HyperOS-VolumeControl/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+
+基于 **LSPosed API 102（libxposed）** 的 HyperOS 模块：在不修改系统分区的前提下，为系统音量面板加入 **分应用音量控制** 与 **媒体音量锁定**。分应用音量直接复用系统 `AudioManager` 的原生应用级音量接口，不引入独立音频引擎。
+
+> 适配目标：**HyperOS 3.0.305**（Android 16），系统界面 `16.03.251211.r`。其他版本可能因类名、方法签名或资源 ID 变化而失效，详见[兼容性](#兼容性)。
+
+## 功能
+
+- **新版“三个点”音量面板**：点击物理音量键呼出音量面板后，点击三点按钮进入重做后的 HyperOS 卡片风格面板，支持深色 / 浅色模式。
+- **默认四路系统音量**：第一页依次显示 媒体音量、通话音量、铃声音量、闹钟音量。
+- **分应用媒体音量**：当前正在前台播放音频的应用紧跟在媒体音量之后；其他正在播放音频的应用从第二页开始分页显示，支持左右按钮与横向轻扫翻页。
+- **调用系统原生分应用音量**：应用列表来自 `AudioManager.getActivePlaybackConfigurations()`，调节直接调用系统 `getPlayerVolume` / `setPlayerVolume`，不新建音频引擎或软件混音。
+- **媒体音量锁定**：系统小音量面板三点按钮正下方新增一个圆形锁定按钮；点击后锁定当前媒体音量（0% 也可锁定），再点一次解锁。
+  - 锁定后，物理音量键仍可呼出音量面板，但不能改变媒体音量；
+  - 主面板媒体滑块会被置灰并屏蔽触摸，三点面板中的媒体滑块也不可调节；
+  - 解锁后立即恢复调节。
+- **模块 App 控制**：内置“启用音量面板增强”总开关与“锁定当前媒体音量”开关，并显示系统界面 / 系统框架的连接状态与使用说明。
+- **关于页面**：展示模块版本、GitHub 仓库、Release、问题反馈与 GPL-3.0 许可证信息。
+
+## 兼容性
+
+| 项目 | 版本 / 说明 |
+| --- | --- |
+| 系统 | HyperOS 3.0.305（Android 16） |
+| 模块框架 | LSPosed，API 102（`minApiVersion=102`、`targetApiVersion=102`） |
+| 作用域 | `com.android.systemui`（系统界面）、`system`（系统框架） |
+| 系统界面 | `16.03.251211.r`（`com.android.systemui`） |
+| 模块包名 | `com.hyperos.volumecontrol` |
+| 模块 App minSdk / targetSdk | 29 / 34（compileSdk 36） |
+| 模块版本 | 1.0.0（versionCode 1） |
+
+- 仅对 **系统媒体流（`STREAM_MUSIC`）** 的锁定生效；通话音量、铃声音量、闹钟音量以及应用级音量不受锁定影响。
+- 分应用列表只包含当前处于播放状态且使用媒体用途 / 媒体控制流的应用，不枚举未播放的已安装应用；若某应用没有向系统注册 `AudioPlaybackConfiguration`，它不会出现在分页面板中。
+- 所有 Hook 都通过反射定位并包裹在保护模式（`ExceptionMode.PROTECTIVE`）中；宿主版本变化时会在 LSPosed 日志中输出 `VolumeControl/...` 警告，而不是主动导致宿主崩溃。
+
+## 安装
+
+1. 在 [Releases](https://github.com/54875644/HyperOS-VolumeControl/releases/latest) 下载最新正式版 APK（或从 GitHub Actions 产物下载，建议校验 `SHA256SUMS.txt`）。
+2. 在支持 LSPosed API 102 的环境中安装模块 APK。
+3. 打开 LSPosed 管理器 → 模块 → 启用 **分应用音量控制（HyperOS VolumeControl）**。
+4. 在模块作用域中勾选：
+   - **系统界面**（`com.android.systemui`）
+   - **系统框架**（`system`，即 `system_server`）
+5. 重启系统界面 / 重启手机后打开模块 App；首页“系统界面 / 系统框架”均显示已连接即表示 Hook 生效。
+6. 若模块处于关闭或未生效状态，可在模块 App 的“启用音量面板增强”中开启（默认开启）。
+
+> 模块只读写自身应用私有目录与受限 `ContentProvider`，不修改系统分区，不需要 Root 文件写入权限。
+
+## 使用说明
+
+### 新版分页面板
+
+1. 按物理音量键，呼出系统小音量面板。
+2. 点击面板上的 **三个点**，进入新版“音量控制”面板。
+3. 第一页默认显示：**媒体音量 → 前台正在播放的应用 → 通话音量 → 铃声音量 → 闹钟音量**。
+4. 其他正在播放的应用自动排到第二页及之后，页脚可翻页或在卡片空白区域横向轻扫。
+5. 拖动滑块即可调节对应系统音量或应用级媒体音量；应用级音量会按包名记忆，下次该应用再次播放时自动恢复为其保存的音量。
+
+### 锁定当前媒体音量
+
+- 在小音量面板中，点击三点按钮正下方的 **锁形按钮** 即可锁定当前媒体音量；再次点击解锁。
+- 锁定后按钮变为强调色实心圆，并提示“媒体音量已锁定（X%）”；锁定 0% 时同样生效。
+- 也可以打开模块 App，在“功能设置”中切换“锁定当前媒体音量”开关（使用前需先开启“启用音量面板增强”）。
+- 锁定期间：
+  - 主音量面板媒体滑块透明度降低且无法触摸拖动；
+  - 三点面板中的“媒体音量”滑块禁用并显示“已锁定 X%”；
+  - 物理音量键仍可呼出面板，但媒体音量不会改变；应用级音量与其他系统流仍可调节。
+- 关闭“启用音量面板增强”会同时清除锁定状态。
+
+### 模块 App 状态说明
+
+- **系统界面**：模块在 `com.android.systemui` 进程加载后完成握手，状态变为“已连接”。
+- **系统框架**：模块在 `system_server` 完成启动初始化后握手，状态变为“已连接”；若刚安装模块后尚未重启，此处可能保持“未连接”，重启设备即可。
+- 两项均连接后，首页顶部状态显示“已连接”。
+
+## 工作原理
+
+模块只做两件事：在 SystemUI 进程里替换 / 注入界面，在 `system_server` 里拦截媒体音量调节。
+
+| 进程 | 入口 | 作用 |
+| --- | --- | --- |
+| `com.android.systemui` | `VolumeDialog.onCreate` / `VolumeDialogImpl.initDialog` | 注入三点按钮下方的锁定按钮，刷新锁定态与触摸遮罩 |
+| `com.android.systemui` | `Dialog.show`（匹配 `VolumeNavigator` 调用栈） | 将三点面板内容替换为自定义 HyperOS 风格面板 |
+| `com.android.systemui` | `AudioManager.setStreamVolume`（音量 UI 调用栈） | 锁定时阻止音量面板拖动媒体滑块 |
+| `system_server` | `AudioService.adjustStreamVolume` 重载 | 锁定时把 `STREAM_MUSIC` 的调节方向改为 `ADJUST_SAME`，保留 `FLAG_SHOW_UI` / `FLAG_FROM_KEY`，让面板继续弹出但音量不变 |
+| `system_server` | `MediaSessionRecord.adjustVolume` | 覆盖经媒体会话分发的硬件音量键路径，同样改为 `ADJUST_SAME` |
+
+跨进程配置通过模块 App 的受限 `ConfigProvider`（`com.hyperos.volumecontrol.provider`）同步：仅允许模块自身、`UID 1000/0`、`com.android.systemui` 与 `android` 调用；配置变化通过 `ContentObserver` 通知 SystemUI 与 `system_server`。详细 Hook 说明见 [docs/HOOKS.md](docs/HOOKS.md)。
+
+## 构建
+
+本地构建需要 JDK 17 与 Android SDK（`platforms;android-36`、`build-tools;36.0.0`）：
+
+```bash
+./gradlew assembleDebug --no-daemon --stacktrace
+```
+
+Debug APK 输出：`app/build/outputs/apk/debug/app-debug.apk`。
+
+正式签名 Release 通过环境变量（或 Gradle 属性）提供签名信息：
+
+```bash
+export ANDROID_KEYSTORE_FILE=/path/to/release.jks
+export ANDROID_KEYSTORE_PASSWORD=...
+export ANDROID_KEY_ALIAS=...
+export ANDROID_KEY_PASSWORD=...
+export REQUIRE_RELEASE_SIGNING=true
+./gradlew assembleRelease --no-daemon --stacktrace
+```
+
+GitHub Actions：
+
+- `.github/workflows/ci.yml`：`main` push / PR 自动构建 Debug APK 并上传 artifact。
+- `.github/workflows/release.yml`：推送 `v*` 标签或手动触发，使用 Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）签名构建，校验非 Debug 证书、生成 `SHA256SUMS.txt` 并发布正式 GitHub Release。
+
+## 权限与隐私
+
+- 模块 App 仅申请 `MODIFY_AUDIO_SETTINGS` 权限，用于在 App 内锁定时读取当前媒体音量；**不申请网络权限**。
+- 不收集、不上传任何数据；所有配置与应用音量记录都保存在模块 App 私有目录。
+- `ConfigProvider` 已按调用 UID / 包名限制访问，其他应用无法读取或修改模块配置。
+- 不修改系统分区、不覆盖系统 APK；卸载模块并在 LSPosed 中禁用后即完全恢复原生行为。
+
+## 已知限制
+
+- 适配基于 HyperOS 3.0.305 的 SystemUI `16.03.251211.r` 与 Android 16 AOSP `system_server` 签名；系统更新后类名 / 方法签名 / 资源 ID 变化可能导致 Hook 不生效，需要重新适配。
+- 分应用音量依赖应用向系统上报 `AudioPlaybackConfiguration`；部分不遵循媒体会话 / 播放配置上报的应用可能无法出现在列表中。
+- 锁定只针对媒体流；通话音量、铃声音量、闹钟音量与其他音量不受锁定约束。
+- 当前未提交至 LSPosed 官方模块仓库；请从本仓库 Releases 获取正式版本。
+
+## 免责声明
+
+本项目以 GPL-3.0 许可证开源，按“现状”提供，不附带任何明示或暗示的担保。使用本模块产生的任何风险由使用者自行承担；请自行评估设备与系统版本兼容性，并在需要时做好数据备份。
+
+## 许可证
+
+[GPL-3.0](LICENSE)

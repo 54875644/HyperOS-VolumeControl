@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">分应用音量控制</string>
+    <string name="app_full_name">分应用音量控制</string>
+    <string name="app_subtitle">HyperOS 系统音量面板增强</string>
+    <string name="xposed_description">在系统音量面板中加入分应用媒体音量控制与媒体音量锁定（HyperOS 3）</string>
+
+    <string name="about">关于</string>
+    <string name="about_desc">调用系统原生分应用音量能力，重做三点菜单中的音量面板，并提供媒体音量锁定。</string>
+    <string name="about_source">GitHub 仓库</string>
+    <string name="about_issues">问题反馈</string>
+    <string name="about_license">开源许可证</string>
+    <string name="about_releases">正式版本</string>
+    <string name="license_value">GPL-3.0</string>
+    <string name="license_desc">GNU General Public License v3.0</string>
+    <string name="version_format">版本 %1$s（%2$d）</string>
+
+    <string name="module_status">模块状态</string>
+    <string name="status_systemui">系统界面</string>
+    <string name="status_system">系统框架</string>
+    <string name="status_connected">已连接</string>
+    <string name="status_disconnected">未连接</string>
+    <string name="status_standby">待加载</string>
+    <string name="status_scope_hint">请在 LSPosed 中勾选「系统界面」与「系统框架」，修改后重启设备生效。</string>
+
+    <string name="section_features">功能设置</string>
+    <string name="toggle_enhance_title">启用音量面板增强</string>
+    <string name="toggle_enhance_summary">在三点菜单中显示新的分应用音量面板，并在主音量面板底部显示锁定按钮</string>
+    <string name="toggle_lock_title">锁定当前媒体音量</string>
+    <string name="toggle_lock_summary">锁定后，物理音量键仍可呼出音量面板，但媒体音量不可调节；支持在 0% 时锁定</string>
+    <string name="lock_state_locked">已锁定，媒体音量保持在 %1$d%%</string>
+    <string name="lock_state_unlocked">未锁定，媒体音量当前为 %1$d%%</string>
+    <string name="lock_state_disabled">音量面板增强已关闭</string>
+
+    <string name="section_usage">使用方式</string>
+    <string name="usage_step_1">按物理音量键呼出音量面板，底部三点按钮下方即为锁定按钮。</string>
+    <string name="usage_step_2">点击音量面板上的三点，进入新版音量面板。</string>
+    <string name="usage_step_3">默认显示媒体、通话、铃声、闹钟四路音量；正在前台播放的应用会排在媒体音量之后，其他正在播放的应用放在后续页面。</string>
+    <string name="usage_step_4">锁定后主滑块与三点面板中的媒体滑块均不可拖动；解锁后恢复调节，0% 同样适用。</string>
+
+    <string name="section_scope">作用域</string>
+    <string name="scope_tip">分应用音量直接调用系统 AudioManager 的原生应用级音量接口；不修改系统分区，也不使用独立音频引擎。</string>
+
+    <string name="footer_security">模块不申请网络权限，不收集、不上传任何数据。</string>
+    <string name="open_link_failed">无法打开链接</string>
+</resources>
