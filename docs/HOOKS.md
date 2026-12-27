@@ -103,7 +103,7 @@ Android 16 的 8 参数签名是 `(int direction, int flags, String packageName,
 
 ### 3. 状态校验
 
-`isLocked` 先读内存缓存，再用 `StateClient.verifyLocked(context, 700ms)` 限频向 Provider 复核：700ms 内重复按键走缓存，超过则同步 `get_state`。这样即使 ContentObserver 通知丢失或 Provider 冷启动，第一次按键也能拦住；Provider 不可达时回退到缓存值。`AudioService.systemReady` 会触发进程握手与缓存预热。
+`isLocked` 每次媒体音量调整都先同步调用 `StateClient.fetchNow(context)` 读取 Provider，只有 Provider 不可达时才回退到内存缓存。早期版本先信缓存里的 `enabled`、再用 700ms 限频复核；在模块 App 里关闭再打开增强开关后，一次漏掉的 ContentObserver 通知会让 system_server 的缓存长期停在 `enabled=false`，缓存门槛直接放行，锁钮就此失效。`AudioService.systemReady` 仍会触发进程握手与缓存预热。
 
 ### 4. 跨进程通知
 

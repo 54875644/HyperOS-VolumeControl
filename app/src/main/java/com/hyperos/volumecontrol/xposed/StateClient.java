@@ -43,7 +43,6 @@ public final class StateClient {
     private static volatile VolumeState sState = VolumeState.DEFAULT;
     private static volatile boolean sLoaded = false;
     private static volatile long sLastAttempt = 0L;
-    private static volatile long sLastVerify = 0L;
     private static volatile boolean sObserverRegistered = false;
     private static volatile boolean sStarted = false;
     private static volatile boolean sHookedMarked = false;
@@ -191,19 +190,6 @@ public final class StateClient {
         } catch (Throwable ignored) {
             return null;
         }
-    }
-
-    /**
-     * Cheap stale-state guard for system_server: hits the provider at most once per
-     * {@code minIntervalMs}, so a missed ContentObserver notification cannot leave a lock
-     * silently ineffective, while repeated volume-key presses stay on the memory cache.
-     * Returns {@code null} when the interval has not elapsed or the provider is unreachable.
-     */
-    public static VolumeState verifyLocked(Context context, long minIntervalMs) {
-        long now = System.currentTimeMillis();
-        if (now - sLastVerify < minIntervalMs) return null;
-        sLastVerify = now;
-        return fetchNow(context);
     }
 
     /** Optimistically updates the local cache; a background provider write syncs all processes. */

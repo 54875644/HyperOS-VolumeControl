@@ -96,6 +96,9 @@ public final class AppVolumeColumns {
     public static void onPanelShown(Object controller) {
         remember(controller);
         ensureStateListener();
+        // The module app writes the switch straight to the provider; refresh when the panel opens
+        // so the lock capsule cannot show a state left over from before that toggle.
+        StateClient.refreshAsync();
         registerPlaybackCallback();
         sPage = 0;
         cancelPageAnimation(controller == null ? null : expandedContainer(controller));
@@ -124,6 +127,9 @@ public final class AppVolumeColumns {
             Object controller = sController;
             ViewGroup container = controller == null ? null : expandedContainer(controller);
             if (container != null) clearOwnViews(container);
+            // Put every stock column hidden by an extra page back before the native controller
+            // computes the collapsed layout, otherwise its GONE state can survive the collapse.
+            restoreHiddenSystemColumns();
             cancelPageAnimation(container);
             restoreContainerWidth(container);
             removeStrip();
@@ -857,6 +863,18 @@ public final class AppVolumeColumns {
         for (Object column : columns) {
             if (column == null) continue;
             shrinkNativeColumn(column);
+            // The ringer column is created with important=true and is shown in every stock
+            // expanded panel. It can still be left GONE by a previous extra-page pass or by a
+            // missed native update, which made the first expansion show only four columns until
+            // a hardware volume key forced another updateColumnH(). Keep it visible explicitly.
+            Object stream = invokeNoArg(column, "getStream");
+            if (stream instanceof Integer && (Integer) stream == AudioManager.STREAM_RING) {
+                View root = columnView(column);
+                if (root != null && root.getVisibility() != View.VISIBLE) {
+                    root.setVisibility(View.VISIBLE);
+                    log("ringer column forced visible on expanded page 0");
+                }
+            }
             styled++;
         }
         if (styled > 0) sNativeStyled = true;

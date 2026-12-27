@@ -31,7 +31,7 @@
 | 系统界面 | `16.03.251211.r`（`com.android.systemui`） |
 | 模块包名 | `com.hyperos.volumecontrol` |
 | 模块 App minSdk / targetSdk | 29 / 34（compileSdk 36） |
-| 模块版本 | 1.1.6（versionCode 7） |
+| 模块版本 | 1.1.7（versionCode 8） |
 
 - 仅对 **系统媒体流（`STREAM_MUSIC`）** 的锁定生效；通话音量、铃声音量、闹钟音量以及应用级音量不受锁定影响。
 - 分应用列表只包含当前处于播放状态且使用媒体用途 / 媒体控制流的应用，不枚举未播放的已安装应用；若某应用没有向系统注册 `AudioPlaybackConfiguration`，它不会出现在分页面板中。
@@ -94,7 +94,7 @@
 | `com.android.systemui` | `ExpandCollapseLinearLayout.onInterceptTouchEvent`（插件） | `ACTION_UP` 时识别列区横向轻滑（>42dp）并翻页，带滑出/滑入动画，不拦截纵向滑块拖动 |
 | `com.android.systemui` | `AudioManager.setStreamVolume`（音量 UI 调用栈） | 锁定时阻止音量面板、媒体会话等 UI 路径写入媒体音量 |
 | `system_server` | `AudioService.adjustStreamVolume` 重载 | 锁定时把所有 `STREAM_MUSIC` 调节方向改为 `ADJUST_SAME`，不再依赖 `FLAG_SHOW_UI` / `FLAG_FROM_KEY`，面板继续弹出但音量不变 |
-| `system_server` | `AudioService.systemReady` | 标记系统框架进程已连接，并在处理音量键时限频（700ms）向 Provider 复核锁状态（避免陈旧锁定） |
+| `system_server` | `AudioService.systemReady` | 标记系统框架进程已连接，并在处理每次媒体音量调整前同步向 Provider 读取锁状态（避免陈旧锁定） |
 | `system_server` | `MediaSessionRecord.adjustVolume` | 按 Android 16 的 8 参数签名解析 `direction` / `asSystemService`，覆盖媒体会话分发的硬件音量键路径 |
 
 跨进程配置通过模块 App 的受限 `ConfigProvider`（`com.hyperos.volumecontrol.provider`）同步：仅允许模块自身、`UID 1000/0`、`com.android.systemui` 与 `android` 调用；配置变化通过 `ContentObserver` 通知 SystemUI 与 `system_server`。详细 Hook 说明见 [docs/HOOKS.md](docs/HOOKS.md)。

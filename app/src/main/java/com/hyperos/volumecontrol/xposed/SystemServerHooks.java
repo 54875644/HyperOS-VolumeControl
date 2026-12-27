@@ -117,14 +117,15 @@ public final class SystemServerHooks {
     private static boolean isLocked(Context context) {
         if (context == null) return false;
         try {
-            VolumeState cached = StateClient.getSync(context);
-            if (cached == null || !cached.enabled) return false;
-            // Re-read the provider at most every 700 ms. The provider now notifies on every
-            // write, but a cold-start race or a missed notification must never leave the
-            // hardware volume keys able to move a stream the UI shows as locked.
-            VolumeState fresh = StateClient.verifyLocked(context, 700L);
+            // Read the provider first on every media adjustment. The previous version trusted the
+            // cached "enabled" flag and only then did a 700 ms-throttled re-read; after the user
+            // toggled the enhancement switch off/on, one missed notification left system_server
+            // convinced the module was disabled, so the cache gate returned false forever and the
+            // hardware keys bypassed a lock the UI still showed.
+            VolumeState fresh = StateClient.fetchNow(context);
             if (fresh != null) return fresh.enabled && fresh.locked;
-            return cached.locked;
+            VolumeState cached = StateClient.getSync(context);
+            return cached != null && cached.enabled && cached.locked;
         } catch (Throwable ignored) {
             return false;
         }

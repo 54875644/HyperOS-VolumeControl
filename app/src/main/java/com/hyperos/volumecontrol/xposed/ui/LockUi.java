@@ -88,8 +88,9 @@ public final class LockUi {
             StateClient.ensureStarted(app, Bridge.TAG_SYSTEMUI);
         } catch (Throwable ignored) {
         }
-        VolumeState state = StateClient.get();
-        if (!state.enabled) return;
+        VolumeState state = StateClient.fetchNow(app);
+        if (state == null) state = StateClient.get();
+        if (state == null || !state.enabled) return;
         if (state.locked) {
             StateClient.setLockedAsync(false, state.lockedIndex, state.lockedMax);
             toast(app, "已解锁媒体音量");
