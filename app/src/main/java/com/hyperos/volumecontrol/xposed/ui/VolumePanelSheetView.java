@@ -28,10 +28,8 @@ import com.hyperos.volumecontrol.xposed.StateClient;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Custom bottom sheet shown from the system volume panel's three-dot entry.
@@ -90,7 +88,6 @@ public final class VolumePanelSheetView extends FrameLayout implements StateClie
 
     private final List<List<RowSpec>> pages = new ArrayList<>();
     private final SparseArray<StreamRow> streamRows = new SparseArray<>();
-    private final Set<Long> appliedConfigIds = new HashSet<>();
     private final GestureDetector gestureDetector;
 
     private List<AudioPlaybackConfiguration> playbackConfigs = Collections.emptyList();
@@ -338,7 +335,6 @@ public final class VolumePanelSheetView extends FrameLayout implements StateClie
         VolumeState state = StateClient.get();
         lastState = state;
         List<AudioApps.AppEntry> entries = AudioApps.load(context, playbackConfigs);
-        applyStoredVolumes(entries, state);
 
         pages.clear();
         List<RowSpec> first = new ArrayList<>();
@@ -365,26 +361,6 @@ public final class VolumePanelSheetView extends FrameLayout implements StateClie
         if (!keepPage) currentPage = 0;
         currentPage = Math.max(0, Math.min(currentPage, pages.size() - 1));
         renderCurrentPage();
-    }
-
-    private void applyStoredVolumes(List<AudioApps.AppEntry> entries, VolumeState state) {
-        if (audioManager == null || entries.isEmpty()) return;
-        for (AudioApps.AppEntry entry : entries) {
-            Float stored = state.appVolumes.get(entry.pkg);
-            if (stored == null) continue;
-            boolean hasNew = false;
-            for (AudioPlaybackConfiguration config : entry.configs) {
-                long key = ((long) entry.pkg.hashCode() << 32)
-                        ^ (AudioApps.playerId(config) & 0xFFFFFFFFL);
-                if (appliedConfigIds.add(key)) {
-                    hasNew = true;
-                }
-            }
-            if (hasNew) {
-                internalUntil = System.currentTimeMillis() + 250L;
-                AudioApps.writeVolume(audioManager, entry.configs, stored);
-            }
-        }
     }
 
     private void renderCurrentPage() {

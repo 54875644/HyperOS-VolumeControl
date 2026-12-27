@@ -2,6 +2,23 @@
 
 本项目的版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v1.1.0 — 2026-12-27
+
+### 修复
+
+- 修正 SystemUI Hook 目标：改为 HyperOS 实际使用的 `miui.systemui.plugin` 音量插件（`MiuiVolumeDialogView` / `VolumePanelViewController`），不再错误等待 SystemUI 主 APK 的 Compose `VolumeDialog`。
+- 修复“锁定按钮没有显示”：在真实音量面板的三点按钮正下方注入锁定按钮，并确保三点按钮可点击。
+- 修复“分应用音量列表没有显示”：在三点按钮点击时显示新的分应用音量面板，第一页按“媒体 → 前台播放应用 → 通话 → 铃声 → 闹钟”排列，其他播放应用排后续页面。
+- 修复“未勾选锁定却仍然锁定”：锁定时先同步读取模块最新配置，取消锁定后不会因旧缓存继续拦截媒体音量；Provider 不可达时按未锁定处理。
+- 增强 LSPosed 连接握手：SystemUI 在包加载后即通过 `ActivityThread` Context 初始化；系统框架在 `AudioService.systemReady()` 后再握手，减少“已启用模块但一直未连接”的情况。
+- 模块 App 明确说明：启用模块总开关后，还必须进入模块作用域勾选“系统界面”和“系统框架”。
+
+### 变更
+
+- 原生媒体音量列在锁定时增加触摸遮罩并禁用滑块，解锁后恢复；媒体锁定仍通过 `AudioService` 与 `AudioManager` 双层拦截。
+- 分应用音量优先读取系统 `getPlayerVolume`，模块保存值仅作为系统接口不可用时的回退显示。
+- 版本号更新为 1.1.0（versionCode 2）。
+
 ## v1.0.0 — 2026-12-27
 
 首个正式版本。

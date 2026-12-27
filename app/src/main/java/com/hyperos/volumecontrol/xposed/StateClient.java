@@ -161,6 +161,35 @@ public final class StateClient {
         return sState;
     }
 
+    /**
+     * Synchronously asks the module app for the latest settings.
+     *
+     * <p>Used only on the rare path where the local cache says the media volume is locked.  If the
+     * cached state is stale (for example because a ContentObserver notification was missed after
+     * the user unchecked the lock), this read prevents the old lock from sticking.  Returns
+     * {@code null} when the provider cannot be reached; callers should fail open rather than keep
+     * blocking volume keys because of a stale cache.</p>
+     */
+    public static VolumeState fetchNow(Context context) {
+        if (context != null) {
+            ensureStarted(context, null);
+        }
+        Context app = sAppContext;
+        if (app == null) return null;
+        try {
+            Bundle result = app.getContentResolver().call(
+                    Bridge.STATE_URI, Bridge.METHOD_GET_STATE, null, null);
+            if (result == null) return null;
+            VolumeState next = VolumeState.fromBundle(result);
+            sLastAttempt = System.currentTimeMillis();
+            sLoaded = true;
+            publish(next);
+            return next;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /** Optimistically updates the local cache; a background provider write syncs all processes. */
     public static void applyLocal(VolumeState state) {
         if (state == null) return;

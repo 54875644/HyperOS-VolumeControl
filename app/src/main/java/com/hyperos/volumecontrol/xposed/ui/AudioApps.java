@@ -118,16 +118,22 @@ public final class AudioApps {
     }
 
     public static float readVolume(AudioManager am, String pkg, Float stored) {
-        if (stored != null) return clamp(stored);
-        if (am == null) return 1f;
-        resolvePlayerMethods();
-        if (sGetPlayerVolume != null) {
-            try {
-                Object result = sGetPlayerVolume.invoke(am, pkg);
-                if (result instanceof Number) return clamp(((Number) result).floatValue());
-            } catch (Throwable ignored) {
+        if (am != null) {
+            resolvePlayerMethods();
+            if (sGetPlayerVolume != null) {
+                try {
+                    Object result = sGetPlayerVolume.invoke(am, pkg);
+                    if (result instanceof Number) {
+                        float value = ((Number) result).floatValue();
+                        if (!Float.isNaN(value) && value >= 0f) return clamp(value);
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         }
+        // Some device branches do not implement getPlayerVolume for every player. Only then
+        // fall back to the last value the user applied through this module.
+        if (stored != null) return clamp(stored);
         return 1f;
     }
 

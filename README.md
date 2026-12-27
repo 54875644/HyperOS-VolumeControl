@@ -31,7 +31,7 @@
 | 系统界面 | `16.03.251211.r`（`com.android.systemui`） |
 | 模块包名 | `com.hyperos.volumecontrol` |
 | 模块 App minSdk / targetSdk | 29 / 34（compileSdk 36） |
-| 模块版本 | 1.0.0（versionCode 1） |
+| 模块版本 | 1.1.0（versionCode 2） |
 
 - 仅对 **系统媒体流（`STREAM_MUSIC`）** 的锁定生效；通话音量、铃声音量、闹钟音量以及应用级音量不受锁定影响。
 - 分应用列表只包含当前处于播放状态且使用媒体用途 / 媒体控制流的应用，不枚举未播放的已安装应用；若某应用没有向系统注册 `AudioPlaybackConfiguration`，它不会出现在分页面板中。
@@ -42,9 +42,11 @@
 1. 在 [Releases](https://github.com/54875644/HyperOS-VolumeControl/releases/latest) 下载最新正式版 APK（或从 GitHub Actions 产物下载，建议校验 `SHA256SUMS.txt`）。
 2. 在支持 LSPosed API 102 的环境中安装模块 APK。
 3. 打开 LSPosed 管理器 → 模块 → 启用 **分应用音量控制（HyperOS VolumeControl）**。
-4. 在模块作用域中勾选：
+4. **点进这个模块**，在作用域中勾选：
    - **系统界面**（`com.android.systemui`）
    - **系统框架**（`system`，即 `system_server`）
+
+   只打开模块总开关、没有勾选这两项时，系统界面和系统框架都不会注入。
 5. 重启系统界面 / 重启手机后打开模块 App；首页“系统界面 / 系统框架”均显示已连接即表示 Hook 生效。
 6. 若模块处于关闭或未生效状态，可在模块 App 的“启用音量面板增强”中开启（默认开启）。
 
@@ -58,7 +60,7 @@
 2. 点击面板上的 **三个点**，进入新版“音量控制”面板。
 3. 第一页默认显示：**媒体音量 → 前台正在播放的应用 → 通话音量 → 铃声音量 → 闹钟音量**。
 4. 其他正在播放的应用自动排到第二页及之后，页脚可翻页或在卡片空白区域横向轻扫。
-5. 拖动滑块即可调节对应系统音量或应用级媒体音量；应用级音量会按包名记忆，下次该应用再次播放时自动恢复为其保存的音量。
+5. 拖动滑块即可调节对应系统音量或应用级媒体音量；滑块显示与调节都走系统原生 `AudioManager` 应用级音量接口，模块只在系统接口读不到值时回退到最近一次记录。
 
 ### 锁定当前媒体音量
 
@@ -74,7 +76,7 @@
 ### 模块 App 状态说明
 
 - **系统界面**：模块在 `com.android.systemui` 进程加载后完成握手，状态变为“已连接”。
-- **系统框架**：模块在 `system_server` 完成启动初始化后握手，状态变为“已连接”；若刚安装模块后尚未重启，此处可能保持“未连接”，重启设备即可。
+- **系统框架**：模块在 `system_server` 完成启动初始化、`AudioService.systemReady()` 后握手，状态变为“已连接”；若刚安装模块后尚未重启，此处可能保持“未连接”，重启设备即可。
 - 两项均连接后，首页顶部状态显示“已连接”。
 
 ## 工作原理
@@ -83,10 +85,12 @@
 
 | 进程 | 入口 | 作用 |
 | --- | --- | --- |
-| `com.android.systemui` | `VolumeDialog.onCreate` / `VolumeDialogImpl.initDialog` | 注入三点按钮下方的锁定按钮，刷新锁定态与触摸遮罩 |
-| `com.android.systemui` | `Dialog.show`（匹配 `VolumeNavigator` 调用栈） | 将三点面板内容替换为自定义 HyperOS 风格面板 |
-| `com.android.systemui` | `AudioManager.setStreamVolume`（音量 UI 调用栈） | 锁定时阻止音量面板拖动媒体滑块 |
+| `com.android.systemui` | `MiuiVolumeDialogView.showH` / `notifyAccessibilityChanged`（`miui.systemui.plugin`） | 找到音量插件视图后，在三点按钮正下方注入锁定按钮 |
+| `com.android.systemui` | `VolumePanelViewController.onExpandClicked` / `MiuiVolumeDialogView` 的展开回调 | 让三点按钮打开新的分应用音量面板，而不是原生展开面板 |
+| `com.android.systemui` | `VolumePanelViewController.showH` / `updateVolumeColumnH` | 锁定时给原生媒体音量列加触摸遮罩并禁用滑块 |
+| `com.android.systemui` | `AudioManager.setStreamVolume`（音量 UI 调用栈） | 锁定时阻止音量面板、媒体会话等 UI 路径写入媒体音量 |
 | `system_server` | `AudioService.adjustStreamVolume` 重载 | 锁定时把 `STREAM_MUSIC` 的调节方向改为 `ADJUST_SAME`，保留 `FLAG_SHOW_UI` / `FLAG_FROM_KEY`，让面板继续弹出但音量不变 |
+| `system_server` | `AudioService.systemReady` | 标记系统框架进程已连接，并在处理音量键时按最新模块状态校验锁（避免陈旧锁定） |
 | `system_server` | `MediaSessionRecord.adjustVolume` | 覆盖经媒体会话分发的硬件音量键路径，同样改为 `ADJUST_SAME` |
 
 跨进程配置通过模块 App 的受限 `ConfigProvider`（`com.hyperos.volumecontrol.provider`）同步：仅允许模块自身、`UID 1000/0`、`com.android.systemui` 与 `android` 调用；配置变化通过 `ContentObserver` 通知 SystemUI 与 `system_server`。详细 Hook 说明见 [docs/HOOKS.md](docs/HOOKS.md)。
@@ -128,6 +132,7 @@ GitHub Actions：
 
 - 适配基于 HyperOS 3.0.305 的 SystemUI `16.03.251211.r` 与 Android 16 AOSP `system_server` 签名；系统更新后类名 / 方法签名 / 资源 ID 变化可能导致 Hook 不生效，需要重新适配。
 - 分应用音量依赖应用向系统上报 `AudioPlaybackConfiguration`；部分不遵循媒体会话 / 播放配置上报的应用可能无法出现在列表中。
+- HyperOS 的音量面板类位于动态加载的 `miui.systemui.plugin` 中，不是 SystemUI 主 APK 的 Compose `VolumeDialog`；模块通过该插件的类加载器定位 `MiuiVolumeDialogView` / `VolumePanelViewController`。极旧或极新的插件若改掉这些类和方法名，需要重新适配。
 - 锁定只针对媒体流；通话音量、铃声音量、闹钟音量与其他音量不受锁定约束。
 - 当前未提交至 LSPosed 官方模块仓库；请从本仓库 Releases 获取正式版本。
 

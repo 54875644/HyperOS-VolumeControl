@@ -17,8 +17,10 @@ public final class VolumeState {
     public final long rev;
     public final Map<String, Float> appVolumes;
 
+    // Until the provider has answered, do not alter the system UI or lock any stream. This keeps
+    // a missing/failed configuration bridge from accidentally intercepting the volume panel.
     public static final VolumeState DEFAULT = new VolumeState(
-            true, false, 0, 0, 0L, 0L, 0L, Collections.emptyMap());
+            false, false, 0, 0, 0L, 0L, 0L, Collections.emptyMap());
 
     public VolumeState(boolean enabled, boolean locked, int lockedIndex, int lockedMax,
                        long hookedSystemUi, long hookedSystem, long rev,

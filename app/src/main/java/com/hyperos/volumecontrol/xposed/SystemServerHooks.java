@@ -39,6 +39,7 @@ public final class SystemServerHooks {
         int hooked = 0;
         hooked += hookAudioService(module, cl);
         hooked += hookMediaSessionRecord(module, cl);
+        hooked += hookAudioServiceReady(module, cl);
         try {
             Object ctx = currentSystemContext();
             if (ctx instanceof Context) startBridge((Context) ctx);
@@ -118,10 +119,44 @@ public final class SystemServerHooks {
         if (context == null) return false;
         try {
             VolumeState state = StateClient.getSync(context);
-            return state.enabled && state.locked;
+            if (!state.enabled || !state.locked) {
+                return false;
+            }
+            // Never keep a stale lock alive: verify on the rare "would block" path. If the
+            // provider cannot be reached, fail open instead of making the volume keys unusable.
+            VolumeState fresh = StateClient.fetchNow(context);
+            return fresh != null && fresh.enabled && fresh.locked;
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /**
+     * AudioService.systemReady() runs after ActivityThread has created the system context. The
+     * callback can be delivered before that on some boots, so use it to mark this process as
+     * connected even when the early attempt above had no context.
+     */
+    private static int hookAudioServiceReady(XposedModule module, ClassLoader cl) {
+        Class<?> cls = Reflect.loadClass(cl, "com.android.server.audio.AudioService");
+        if (cls == null) return 0;
+        Method ready = Reflect.findMethod(cls, "systemReady", 0);
+        if (ready == null) {
+            module.log(Log.WARN, TAG, "AudioService.systemReady not found");
+            return 0;
+        }
+        module.hook(ready).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(new Hooker() {
+            @Override
+            public Object intercept(Chain chain) throws Throwable {
+                Object result = chain.proceed();
+                try {
+                    Context ctx = contextOf(chain.getThisObject());
+                    if (ctx != null) startBridge(ctx);
+                } catch (Throwable ignored) {
+                }
+                return result;
+            }
+        });
+        return 1;
     }
 
     private static int hookAudioService(XposedModule module, ClassLoader cl) {

@@ -21,11 +21,11 @@
     <string name="status_connected">已连接</string>
     <string name="status_disconnected">未连接</string>
     <string name="status_standby">待加载</string>
-    <string name="status_scope_hint">请在 LSPosed 中勾选「系统界面」与「系统框架」，修改后重启设备生效。</string>
+    <string name="status_scope_hint">在 LSPosed 中启用模块后，还要在作用域里勾选「系统界面」和「系统框架」，然后重启设备；只打开模块总开关不会注入。</string>
 
     <string name="section_features">功能设置</string>
     <string name="toggle_enhance_title">启用音量面板增强</string>
-    <string name="toggle_enhance_summary">在三点菜单中显示新的分应用音量面板，并在主音量面板底部显示锁定按钮</string>
+    <string name="toggle_enhance_summary">在三点菜单中显示新的分应用音量面板，并在三点按钮正下方显示锁定按钮</string>
     <string name="toggle_lock_title">锁定当前媒体音量</string>
     <string name="toggle_lock_summary">锁定后，物理音量键仍可呼出音量面板，但媒体音量不可调节；支持在 0% 时锁定</string>
     <string name="lock_state_locked">已锁定，媒体音量保持在 %1$d%%</string>
