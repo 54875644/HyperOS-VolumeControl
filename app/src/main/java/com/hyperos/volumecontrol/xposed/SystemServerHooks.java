@@ -25,10 +25,9 @@ import io.github.libxposed.api.XposedModule;
  */
 public final class SystemServerHooks {
     private static final String TAG = "VolumeControl/System";
-    private static final int FLAG_FROM_KEY = 1 << 12;
-    private static final int FLAG_SHOW_UI = 1 << 0;
     private static volatile Context sContext;
     private static volatile boolean sInstalled;
+    private static volatile long sLastBlockLog;
 
     private SystemServerHooks() {
     }
@@ -118,14 +117,14 @@ public final class SystemServerHooks {
     private static boolean isLocked(Context context) {
         if (context == null) return false;
         try {
-            VolumeState state = StateClient.getSync(context);
-            if (!state.enabled || !state.locked) {
-                return false;
-            }
-            // Never keep a stale lock alive: verify on the rare "would block" path. If the
-            // provider cannot be reached, fail open instead of making the volume keys unusable.
-            VolumeState fresh = StateClient.fetchNow(context);
-            return fresh != null && fresh.enabled && fresh.locked;
+            VolumeState cached = StateClient.getSync(context);
+            if (cached == null || !cached.enabled) return false;
+            // Re-read the provider at most every 700 ms. The provider now notifies on every
+            // write, but a cold-start race or a missed notification must never leave the
+            // hardware volume keys able to move a stream the UI shows as locked.
+            VolumeState fresh = StateClient.verifyLocked(context, 700L);
+            if (fresh != null) return fresh.enabled && fresh.locked;
+            return cached.locked;
         } catch (Throwable ignored) {
             return false;
         }
@@ -181,11 +180,19 @@ public final class SystemServerHooks {
                             int stream = (Integer) args.get(0);
                             int direction = (Integer) args.get(1);
                             int flags = (Integer) args.get(2);
+                            // Do not gate this on FLAG_FROM_KEY / FLAG_SHOW_UI: HyperOS does not
+                            // always set both on the hardware-key path, and the user's lock is
+                            // meant to block every media-stream adjustment, not only UI ones.
                             if (direction != AudioManager.ADJUST_SAME
-                                    && stream == AudioManager.STREAM_MUSIC
-                                    && (flags & (FLAG_FROM_KEY | FLAG_SHOW_UI)) != 0) {
+                                    && stream == AudioManager.STREAM_MUSIC) {
                                 Context ctx = contextOf(chain.getThisObject());
                                 if (isLocked(ctx)) {
+                                    if (System.currentTimeMillis() - sLastBlockLog > 1500L) {
+                                        sLastBlockLog = System.currentTimeMillis();
+                                        module.log(Log.INFO, TAG,
+                                                "media lock: blocked adjust direction=" + direction
+                                                        + " flags=" + flags);
+                                    }
                                     List<Object> copy = new ArrayList<>(args);
                                     copy.set(1, AudioManager.ADJUST_SAME);
                                     return chain.proceed(copy.toArray());
@@ -245,13 +252,25 @@ public final class SystemServerHooks {
             public Object intercept(Chain chain) throws Throwable {
                 try {
                     List<Object> args = chain.getArgs();
-                    boolean asSystemService = (Boolean) args.get(4);
-                    int direction = (Integer) args.get(5);
-                    int flags = (Integer) args.get(6);
-                    // asSystemService + FLAG_SHOW_UI is the hardware volume-key dispatch path
-                    // (including the MediaController fallback that may omit FLAG_FROM_KEY).
-                    if (asSystemService && direction != AudioManager.ADJUST_SAME
-                            && (flags & FLAG_SHOW_UI) != 0) {
+                    // Android 16 signature:
+                    // adjustVolume(int direction, int flags, String packageName,
+                    //              String attributionTag, int uid, int pid,
+                    //              boolean asSystemService, int keyEventMode)
+                    // Index 4 is the uid here, not the boolean: find the flag by type instead
+                    // of assuming the 5.x parameter order.
+                    int direction = (Integer) args.get(0);
+                    int flags = (Integer) args.get(1);
+                    boolean asSystemService = false;
+                    for (int i = 2; i < args.size(); i++) {
+                        Object value = args.get(i);
+                        if (value instanceof Boolean) {
+                            asSystemService = (Boolean) value;
+                            break;
+                        }
+                    }
+                    // asSystemService marks the system volume-key dispatch. Do not require
+                    // FLAG_SHOW_UI: the MediaController fallback can omit it.
+                    if (asSystemService && direction != AudioManager.ADJUST_SAME) {
                         Object self = chain.getThisObject();
                         if (!isLocalPlayback(self)) {
                             return chain.proceed();
@@ -260,8 +279,13 @@ public final class SystemServerHooks {
                         if (stream == AudioManager.STREAM_MUSIC) {
                             Context ctx = contextOf(self);
                             if (isLocked(ctx)) {
+                                if (System.currentTimeMillis() - sLastBlockLog > 1500L) {
+                                    sLastBlockLog = System.currentTimeMillis();
+                                    module.log(Log.INFO, TAG,
+                                            "media lock: blocked session adjust flags=" + flags);
+                                }
                                 List<Object> copy = new ArrayList<>(args);
-                                copy.set(5, AudioManager.ADJUST_SAME);
+                                copy.set(0, AudioManager.ADJUST_SAME);
                                 return chain.proceed(copy.toArray());
                             }
                         }

@@ -2,6 +2,22 @@
 
 本项目的版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v1.1.6 — 2026-12-27
+
+### 修复
+
+- 修复展开面板拖动任意滑块导致 SystemUI 崩溃重启并进入 LSPosed 安全模式：追加的 `VolumeColumn` 绕过了原生 `VolumePanelViewController.initAnimListener(VolumeColumn)`，其 `MiuiVolumeSeekBar` 的 `mSeekBarAnimListener` 为 `null`，`resetView()` / `updateViewHeight()` 直接 NPE。现在每根应用列在 inflate 后立即绑定原生监听器；原生方法缺失或抛错时安装最小代理监听器兜底。
+- 修复上述 NPE 的另一触发点：应用列改为一次插入到最终下标，不再“先 addView 再 removeView 重排”，避免无意义的 detach → `resetView()`。
+- 修复锁定后硬件音量键仍能调整媒体音量：system_server 侧不再依赖 `FLAG_FROM_KEY` / `FLAG_SHOW_UI`，锁定期间所有 `STREAM_MUSIC` 的 `adjustStreamVolume` 都改为 `ADJUST_SAME`；`MediaSessionRecord.adjustVolume` 按 Android 16 的 8 参数签名正确取 `direction` / `enabled` / `asSystemService`（原实现把索引 4 的 uid 当布尔值，异常被吞掉，Hook 实际从未拦截）。
+- 修复 `StateClient` 首次读不到锁定状态：system_server 在判定前最多每 700ms 向 Provider 复核一次（`verifyLocked`），即使 ContentObserver 通知丢失或 Provider 冷启动，第一次按键也能正确拦截。
+- 修复隐藏 API 豁免没有生效：`Class.getDeclaredMethod` 的反射调用把 `Class[]` 包在 `Object[]` 里，参数类型不匹配；改为 `(Object) new Class[]{String[].class}`。
+
+### 变更
+
+- 翻页加入滑动动画：横向手势松开后先让列容器向左/右滑出并淡出，重建目标页后再从反方向滑入；翻页期间忽略新手势，收起面板时立即复位动画。
+- 翻页判定改为 `ACTION_UP` 提交（阈值 42dp），不再在拖动中途重建页面，避免原生滑块手势被打断。
+- 版本号更新为 1.1.6（versionCode 7）。
+
 ## v1.1.5 — 2026-12-27
 
 ### 修复

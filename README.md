@@ -12,7 +12,7 @@
 
 - **原生面板增量扩展**：点三点仍是系统原生的展开音量面板，模块不替换、不重绘、不改变原生动效与窗口，只在媒体音量列之后**多加一列**。
 - **默认五列第一页**：第一页为 媒体音量 → 前台正在播放的应用 → 其余系统原生列（按系统场景，如铃声 → 闹钟 → 通知，通话场景含通话列）。五列等比收窄到 48dp 列宽、行内 3dp 间距（共 270dp，不超过原生 274dp 内容宽）；没有正在播放的应用时保持原生四列、不显示页码圆点。
-- **分应用媒体音量**：其余正在播放音频的应用排到第二页及之后；面板底部显示小圆点页码，在列区左右轻滑或点按圆点即可翻页，翻页后仍保持原生 274dp 内容宽居中显示。
+- **分应用媒体音量**：其余正在播放音频的应用排到第二页及之后；面板底部显示小圆点页码，在列区左右轻滑或点按圆点即可翻页（列区带滑出/滑入动画），翻页后仍保持原生 274dp 内容宽居中显示。
 - **调用系统原生分应用音量**：应用列表来自 `AudioManager.getActivePlaybackConfigurations()`，调节直接调用 HyperOS `AudioManager` 的原生应用级隐藏接口 `getPlayerVolume(String)` / `setPlayerVolume(AudioPlaybackConfiguration, float)`，不新建音频引擎或软件混音。
 - **媒体音量锁定**：在原生折叠小音量面板的静音 / 免打扰纵向按钮列最上方，新增一枚与系统按钮同款的白色横胶囊锁钮（58×40dp、圆角 20dp、图标 28dp）；三点展开后锁钮自动隐藏。点击后锁定当前媒体音量（0% 也可锁定），再点一次解锁。
   - 锁定后，物理音量键仍可呼出音量面板，但不能改变媒体音量；
@@ -31,7 +31,7 @@
 | 系统界面 | `16.03.251211.r`（`com.android.systemui`） |
 | 模块包名 | `com.hyperos.volumecontrol` |
 | 模块 App minSdk / targetSdk | 29 / 34（compileSdk 36） |
-| 模块版本 | 1.1.5（versionCode 6） |
+| 模块版本 | 1.1.6（versionCode 7） |
 
 - 仅对 **系统媒体流（`STREAM_MUSIC`）** 的锁定生效；通话音量、铃声音量、闹钟音量以及应用级音量不受锁定影响。
 - 分应用列表只包含当前处于播放状态且使用媒体用途 / 媒体控制流的应用，不枚举未播放的已安装应用；若某应用没有向系统注册 `AudioPlaybackConfiguration`，它不会出现在分页面板中。
@@ -89,13 +89,13 @@
 | 进程 | 入口 | 作用 |
 | --- | --- | --- |
 | `com.android.systemui` | `MiuiVolumeDialogView.showH` / `notifyAccessibilityChanged`（`miui.systemui.plugin`） | 找到原生折叠面板后，在 `miui_ringer_btn_layout` 纵向按钮列顶部插入与静音按钮同形的白色横胶囊锁钮和 10dp 间隔 |
-| `com.android.systemui` | `VolumePanelViewController.updateExpandedH` / `updateColumnH` / `updateVolumeColumnH` | 展开时在媒体音量列后追加应用音量列、把原生列与列内滑块收窄到 48×172dp，收起时完整还原；三点按钮本身仍由系统处理 |
+| `com.android.systemui` | `VolumePanelViewController.updateExpandedH` / `updateColumnH` / `updateVolumeColumnH` / `initAnimListener` | 展开时在媒体音量列后追加应用音量列、把原生列与列内滑块收窄到 48×172dp，收起时完整还原；每根应用列创建后立即绑定原生 `SeekBarAnimListener`，避免 detach/拖动时 NPE；三点按钮本身仍由系统处理 |
 | `com.android.systemui` | `VolumePanelViewController.showH` / `updateExpandedH` + `MiuiRingerModeLayout.updateExpandedH` | 锁定时禁用原生媒体音量列的 `SeekBar`、置灰并消费触摸；展开时隐藏锁钮，收起时恢复 |
-| `com.android.systemui` | `ExpandCollapseLinearLayout.onInterceptTouchEvent`（插件） | 识别列区横向轻滑手势并翻到上一页 / 下一页，不拦截纵向滑块拖动 |
+| `com.android.systemui` | `ExpandCollapseLinearLayout.onInterceptTouchEvent`（插件） | `ACTION_UP` 时识别列区横向轻滑（>42dp）并翻页，带滑出/滑入动画，不拦截纵向滑块拖动 |
 | `com.android.systemui` | `AudioManager.setStreamVolume`（音量 UI 调用栈） | 锁定时阻止音量面板、媒体会话等 UI 路径写入媒体音量 |
-| `system_server` | `AudioService.adjustStreamVolume` 重载 | 锁定时把 `STREAM_MUSIC` 的调节方向改为 `ADJUST_SAME`，保留 `FLAG_SHOW_UI` / `FLAG_FROM_KEY`，让面板继续弹出但音量不变 |
-| `system_server` | `AudioService.systemReady` | 标记系统框架进程已连接，并在处理音量键时按最新模块状态校验锁（避免陈旧锁定） |
-| `system_server` | `MediaSessionRecord.adjustVolume` | 覆盖经媒体会话分发的硬件音量键路径，同样改为 `ADJUST_SAME` |
+| `system_server` | `AudioService.adjustStreamVolume` 重载 | 锁定时把所有 `STREAM_MUSIC` 调节方向改为 `ADJUST_SAME`，不再依赖 `FLAG_SHOW_UI` / `FLAG_FROM_KEY`，面板继续弹出但音量不变 |
+| `system_server` | `AudioService.systemReady` | 标记系统框架进程已连接，并在处理音量键时限频（700ms）向 Provider 复核锁状态（避免陈旧锁定） |
+| `system_server` | `MediaSessionRecord.adjustVolume` | 按 Android 16 的 8 参数签名解析 `direction` / `asSystemService`，覆盖媒体会话分发的硬件音量键路径 |
 
 跨进程配置通过模块 App 的受限 `ConfigProvider`（`com.hyperos.volumecontrol.provider`）同步：仅允许模块自身、`UID 1000/0`、`com.android.systemui` 与 `android` 调用；配置变化通过 `ContentObserver` 通知 SystemUI 与 `system_server`。详细 Hook 说明见 [docs/HOOKS.md](docs/HOOKS.md)。
 

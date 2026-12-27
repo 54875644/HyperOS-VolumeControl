@@ -34,6 +34,7 @@ public final class ConfigProvider extends ContentProvider {
         if (Bridge.METHOD_SET_ENABLED.equals(method)) {
             boolean enabled = "1".equals(arg);
             VolumeState state = store.setEnabled(enabled);
+            notifyState(context);
             return state.toBundle();
         }
         if (Bridge.METHOD_SET_LOCKED.equals(method)) {
@@ -41,19 +42,34 @@ public final class ConfigProvider extends ContentProvider {
             int index = extras == null ? 0 : extras.getInt(Bridge.EXTRA_LOCKED_INDEX, 0);
             int max = extras == null ? 0 : extras.getInt(Bridge.EXTRA_LOCKED_MAX, 0);
             VolumeState state = store.setLocked(locked, index, max);
+            notifyState(context);
             return state.toBundle();
         }
         if (Bridge.METHOD_SET_APP_VOLUME.equals(method)) {
             float volume = extras == null ? 1f : extras.getFloat(Bridge.EXTRA_VOLUME, 1f);
             VolumeState state = store.setAppVolume(arg, volume);
+            notifyState(context);
             return state.toBundle();
         }
         if (Bridge.METHOD_MARK_HOOKED.equals(method)) {
             boolean systemUi = Bridge.TAG_SYSTEMUI.equals(arg);
             VolumeState state = store.markHooked(systemUi);
+            notifyState(context);
             return state.toBundle();
         }
         return null;
+    }
+
+    /**
+     * Belt-and-suspenders notification: ConfigStore already notifies on every write, but doing
+     * it here as well guarantees both SystemUI and system_server observers refresh even if a
+     * write path is added later without going through the store helper.
+     */
+    private static void notifyState(Context context) {
+        try {
+            context.getContentResolver().notifyChange(Bridge.STATE_URI, null);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void markCallerIfNeeded(Context context, ConfigStore store) {

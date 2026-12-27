@@ -54,10 +54,12 @@
 - Hook `VolumePanelViewController.updateExpandedH(boolean, boolean, boolean)`：原方法执行后读取 `mExpanded`，通知锁钮显隐并追加 / 撤销应用音量列；收起时撤销全部追加、恢复原生布局。
 - Hook `VolumePanelViewController.updateColumnH(VolumeColumn)`：原生每次重排列尺寸与可见性后（`setSize` 会把原生列改回 58dp），对 `stream == STREAM_MUSIC` 的列应用媒体锁定，并重新收窄第一页原生列或隐藏第二页原生列。保留 `updateVolumeColumnH(VolumeColumn)` 作为音量变化时的补充同步。
 - 应用音量列通过反射创建原生 `VolumeColumn`：用控制器自己的 ClassLoader 加载类，无参构造 + `initColumn(Context, ViewGroup, int stream, boolean important, boolean needShowDialog, boolean expanded)`，参数为 `true, true, false`；inflate 完成后依次 `setExpanded(true)`、`setSliderResource(true)`、`setSliderTintColorList(true)`、`setSize(true, true)`，因此外观、滑块材质、进度条与原生列一致。图标替换为应用图标后清除原生着色（并延迟到原生颜色过渡结束后再次清除），滑块最大值 1000，拖动直接调用 `AudioManager.setPlayerVolume`。
+- **必须补绑原生 SeekBar 动画监听器**：原生在 `VolumePanelViewController.initAnimListener(VolumeColumn)` 里给 `MiuiVolumeSeekBar.setSeekBarAnimListener` 赋值；手建的列绕过该路径时 `mSeekBarAnimListener == null`，`onDetachedFromWindow()` 的 `resetView()` 与拖动时的 `updateViewHeight()` 会直接 NPE（v1.1.5 真机崩溃根因）。现在每根应用列 inflate 后立刻反射调用该原生方法；方法缺失或抛错时安装最小 `SeekBarAnimListener` 代理（`getHeightArray()` 返回 `{0,0,0,0}`，`resetView()` 复位缩放位移）。
+- 应用列按最终下标一次 `addView` 插入，不做“先加再删”的重排，避免一次 detach 触发 `resetView()`。
 - 第一页：原生列 + 媒体列之后的应用列 = 五列（本机四列时）。列根、滑块、进度条背景与进度条统一收窄为 48×172dp，列左右各 3dp 边距（5×48 + 5×6 = 270dp，不超过原生 274dp 内容宽）；没有应用播放时显示原生四列且无圆点。原生 `updateColumnH` 不会改列根 `LayoutParams`，所以收窄前会保存列根原始宽高，还原时写回后再调用一次原生 `updateColumnH` 恢复内边距与滑块尺寸。
 - 第二页及之后：只隐藏原本可见的原生列，每页最多 5 个应用列，同样重建为 48dp 原生列；内容宽通过列容器 `LayoutParams` 固定为 `miui_volume_content_width_expanded_4stream`（274dp），翻页后列保持居中。收起前先同步移除追加列、移除页码条并还原原生列，再让原生执行收起重挂载。
 - 面板底部在 `volume_dialog_content` 帧布局中叠加一条 12dp 高、贴底的半透明胶囊圆点页码条（每个圆点可点，整条可点翻到下一页），不遮挡原生图标（图标底边距 14dp）。
-- 左右轻滑翻页：Hook 插件 `widget.ExpandCollapseLinearLayout.onInterceptTouchEvent(MotionEvent)`，按下 / 移动 / 抬起超过 48dp 且横向分量占优时翻页；未消费事件，不影响原生纵向滑块拖动。
+- 左右轻滑翻页：Hook 插件 `widget.ExpandCollapseLinearLayout.onInterceptTouchEvent(MotionEvent)`，`ACTION_UP` 时若横向位移超过 42dp 且横向分量占优则翻页；不在 MOVE 中途重建页面，避免打断原生纵向滑块拖动。翻页时列容器先平移淡出 90ms，重建后从反方向滑入 140ms，动画期间忽略新手势，收起面板立即复位。
 - 播放列表来自 `AudioManager.getActivePlaybackConfigurations()` + `registerAudioPlaybackCallback`（160ms 防抖）；面板每次展开都会重新加载一次。
 
 ### 3. 媒体音量锁定胶囊
@@ -90,17 +92,21 @@
 - 功能已启用且媒体锁定；
 - `streamType == STREAM_MUSIC`；
 - `direction != ADJUST_SAME`；
-- `flags` 含 `FLAG_FROM_KEY` 或 `FLAG_SHOW_UI`。
+- 不再要求 `flags` 含 `FLAG_FROM_KEY` / `FLAG_SHOW_UI`：HyperOS 在部分硬件按键路径上 flags 为 0，旧条件会让锁形同虚设；现在锁定期间所有媒体流调整一律拦截。
 
-命中时仅把方向改成 `ADJUST_SAME`，保留 flags，因此音量面板仍会弹出或刷新，但媒体音量不变。
+命中时仅把方向改成 `ADJUST_SAME`，保留 flags，因此音量面板仍会弹出或刷新，但媒体音量不变；每 1.5 秒最多打印一条 `media lock: blocked adjust ...` 日志便于验收。
 
 ### 2. `MediaSessionRecord.adjustVolume(...)`
 
-8 参数方法 `(String packageName, String opPackageName, int pid, int uid, boolean asSystemService, int direction, int flags, boolean useSuggested)`。命中 `asSystemService`、带 `FLAG_SHOW_UI`、本地播放且目标流为 `STREAM_MUSIC` 时同样改为 `ADJUST_SAME`，覆盖媒体会话分发路径。
+Android 16 的 8 参数签名是 `(int direction, int flags, String packageName, String attributionTag, int uid, int pid, boolean asSystemService, int keyEventMode)`。实现按类型扫描 `boolean` 参数取 `asSystemService`，`direction` / `flags` 固定为索引 0 / 1；命中 `asSystemService` 且本地播放、目标流为 `STREAM_MUSIC` 时把索引 0 改成 `ADJUST_SAME`。旧实现把索引 4 的 uid 当布尔值，`ClassCastException` 被吞，Hook 实际从未拦截。
 
 ### 3. 状态校验
 
-`isLocked` 先读内存缓存；缓存显示锁定后，再同步读取一次 Provider。Provider 读取失败时按未锁定处理（fail-open），避免用户取消锁定后因旧缓存而继续无法调节音量。`AudioService.systemReady` 会触发进程握手与缓存预热。
+`isLocked` 先读内存缓存，再用 `StateClient.verifyLocked(context, 700ms)` 限频向 Provider 复核：700ms 内重复按键走缓存，超过则同步 `get_state`。这样即使 ContentObserver 通知丢失或 Provider 冷启动，第一次按键也能拦住；Provider 不可达时回退到缓存值。`AudioService.systemReady` 会触发进程握手与缓存预热。
+
+### 4. 跨进程通知
+
+`ConfigStore` 每次写入都会 `ContentResolver.notifyChange(STATE_URI)`，SystemUI 与 system_server 的 `StateClient` 都注册了 `ContentObserver`，收到后异步刷新缓存。
 
 ## 跨进程配置桥
 

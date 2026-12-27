@@ -69,8 +69,10 @@ public final class MiuiVolumeHooks {
             Class<?> vmRuntime = (Class<?>) forName.invoke(null, "dalvik.system.VMRuntime");
             Method getRuntime = (Method) getDeclaredMethod.invoke(
                     vmRuntime, "getRuntime", (Object) null);
+            // The third argument of Method.invoke is the varargs array itself: it must be
+            // (Object) new Class[]{String[].class}, not an Object[] wrapper.
             Method setExemptions = (Method) getDeclaredMethod.invoke(
-                    vmRuntime, "setHiddenApiExemptions", new Object[]{new Class[]{String[].class}});
+                    vmRuntime, "setHiddenApiExemptions", (Object) new Class[]{String[].class});
             if (getRuntime != null && setExemptions != null) {
                 Object runtime = getRuntime.invoke(null);
                 setExemptions.invoke(runtime, (Object) new String[]{"L"});

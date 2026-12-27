@@ -22,7 +22,9 @@ import android.widget.TextView;
 import com.hyperos.volumecontrol.xposed.ui.AudioApps;
 import com.hyperos.volumecontrol.xposed.ui.Ui;
 
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -78,8 +80,10 @@ public final class AppVolumeColumns {
 
     private static boolean sTouchActive;
     private static boolean sTouchSwiped;
+    private static int sPendingDelta;
     private static float sTouchDownX;
     private static float sTouchDownY;
+    private static volatile boolean sPageAnimating;
 
     private AppVolumeColumns() {
     }
@@ -94,6 +98,7 @@ public final class AppVolumeColumns {
         ensureStateListener();
         registerPlaybackCallback();
         sPage = 0;
+        cancelPageAnimation(controller == null ? null : expandedContainer(controller));
         MAIN.removeCallbacks(RELOAD_AND_APPLY);
         MAIN.postDelayed(RELOAD_AND_APPLY, 60L);
     }
@@ -119,6 +124,7 @@ public final class AppVolumeColumns {
             Object controller = sController;
             ViewGroup container = controller == null ? null : expandedContainer(controller);
             if (container != null) clearOwnViews(container);
+            cancelPageAnimation(container);
             restoreContainerWidth(container);
             removeStrip();
             restoreNativeIfStyled();
@@ -159,31 +165,44 @@ public final class AppVolumeColumns {
     public static void handleTouch(MotionEvent event) {
         if (event == null) return;
         Object controller = sController;
-        if (controller == null || !isExpanded(controller) || totalPages() <= 1) {
+        if (controller == null || !isExpanded(controller) || totalPages() <= 1 || sPageAnimating) {
             sTouchActive = false;
+            sPendingDelta = 0;
             return;
         }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 sTouchActive = true;
                 sTouchSwiped = false;
+                sPendingDelta = 0;
                 sTouchDownX = event.getX();
                 sTouchDownY = event.getY();
                 break;
             case MotionEvent.ACTION_MOVE:
-                if (!sTouchActive || sTouchSwiped) break;
+                if (!sTouchActive) break;
                 float dx = event.getX() - sTouchDownX;
                 float dy = event.getY() - sTouchDownY;
-                float threshold = dp(context(), 48f);
-                if (Math.abs(dx) >= threshold && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                float threshold = dp(context(), 42f);
+                if (Math.abs(dx) >= threshold && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                    // Only remember the direction here. Committing on ACTION_UP keeps the page
+                    // from being rebuilt in the middle of the gesture the slider is consuming.
                     sTouchSwiped = true;
-                    final int delta = dx < 0 ? 1 : -1;
-                    MAIN.post(() -> switchPage(delta));
+                    sPendingDelta = dx < 0 ? 1 : -1;
                 }
                 break;
             case MotionEvent.ACTION_UP:
+                if (sTouchSwiped && sPendingDelta != 0) {
+                    final int delta = sPendingDelta;
+                    MAIN.post(() -> switchPage(delta));
+                }
+                sTouchActive = false;
+                sTouchSwiped = false;
+                sPendingDelta = 0;
+                break;
             case MotionEvent.ACTION_CANCEL:
                 sTouchActive = false;
+                sTouchSwiped = false;
+                sPendingDelta = 0;
                 break;
             default:
                 break;
@@ -337,6 +356,7 @@ public final class AppVolumeColumns {
         Object controller = sController;
         ViewGroup container = controller == null ? null : expandedContainer(controller);
         if (container != null) clearOwnViews(container);
+        cancelPageAnimation(container);
         restoreContainerWidth(container);
         removeStrip();
         if (controller != null) {
@@ -479,15 +499,26 @@ public final class AppVolumeColumns {
                 if (view.getParent() instanceof ViewGroup) {
                     ((ViewGroup) view.getParent()).removeView(view);
                 }
-                container.addView(view, defaultParams());
+                // Insert once at the final index. Adding and then removing the column to reorder
+                // it detaches its MiuiVolumeSeekBar, which calls resetView() with an anim
+                // listener that is only installed by the native expanded path.
+                int index = insertIndex(container, afterView, slot);
+                container.addView(view, Math.min(index, container.getChildCount()), defaultParams());
                 host = hostIn(container, view);
                 if (host == null) host = view;
                 if (host.getParent() == container) wire(pluginColumn, entry);
             }
         }
         if (host == null || host.getParent() != container) {
-            host = inflateColumn(container, entry);
-            pluginColumn = null;
+            View fallback = inflateColumn(container, entry);
+            if (fallback != null) {
+                int index = insertIndex(container, afterView, slot);
+                container.addView(fallback, Math.min(index, container.getChildCount()),
+                        defaultParams());
+                host = fallback;
+                pluginColumn = null;
+                installFallbackAnimListener(fallback);
+            }
         }
         if (host == null) {
             log("no way to build an app column for " + entry.pkg);
@@ -505,18 +536,7 @@ public final class AppVolumeColumns {
             mlp.leftMargin = margin;
             mlp.rightMargin = margin;
         }
-        if (afterView != null && afterView.getParent() == container) {
-            int target = container.indexOfChild(afterView) + 1 + slot;
-            target = Math.max(0, Math.min(target, container.getChildCount() - 1));
-            if (container.indexOfChild(host) != target) {
-                container.removeView(host);
-                container.addView(host, Math.min(target, container.getChildCount()), lp);
-            } else {
-                host.setLayoutParams(lp);
-            }
-        } else {
-            host.setLayoutParams(lp);
-        }
+        host.setLayoutParams(lp);
 
         if (pluginColumn != null) {
             shrinkNativeColumn(pluginColumn);
@@ -527,6 +547,14 @@ public final class AppVolumeColumns {
         OWN_VIEWS.add(host);
         log("app column added: " + entry.pkg + " native=" + (pluginColumn != null));
         return true;
+    }
+
+    /** Final child index for a new column, computed before it is attached. */
+    private static int insertIndex(ViewGroup container, View afterView, int slot) {
+        if (afterView != null && afterView.getParent() == container) {
+            return container.indexOfChild(afterView) + 1 + slot;
+        }
+        return container.getChildCount();
     }
 
     private static ViewGroup.LayoutParams defaultParams() {
@@ -607,7 +635,86 @@ public final class AppVolumeColumns {
             setSize.setAccessible(true);
             setSize.invoke(column, Boolean.TRUE, Boolean.TRUE);
         }
+        // The stock controller installs MiuiVolumeSeekBar's SlideContainerAnim listener in
+        // initAnimListener(VolumeColumn). Columns created here bypass that path, and a seekbar
+        // with a null listener crashes SystemUI in resetView()/updateViewHeight() the moment
+        // the column is detached or dragged. Wire the exact same native listener now, before
+        // the view is attached for the first time.
+        attachAnimListener(column);
         return column;
+    }
+
+    /**
+     * Binds the native seekbar anim listener through {@code VolumePanelViewController
+     * .initAnimListener(VolumeColumn)}; falls back to a minimal listener so a missing native
+     * method can never leave {@code mSeekBarAnimListener == null}.
+     */
+    private static void attachAnimListener(Object column) {
+        Object controller = sController;
+        if (controller != null) {
+            try {
+                Class<?> param = sColumnClass != null ? sColumnClass : column.getClass();
+                Method init = Reflect.findMethodExact(controller.getClass(), "initAnimListener", param);
+                if (init == null && param != column.getClass()) {
+                    init = Reflect.findMethodExact(controller.getClass(), "initAnimListener",
+                            column.getClass());
+                }
+                if (init != null) {
+                    init.setAccessible(true);
+                    init.invoke(controller, column);
+                    log("seekbar anim listener bound via native initAnimListener");
+                    return;
+                }
+            } catch (Throwable t) {
+                warn("native initAnimListener failed; installing minimal seekbar anim listener", t);
+            }
+        }
+        View view = columnView(column);
+        if (view != null) installFallbackAnimListener(view);
+    }
+
+    /**
+     * Minimal implementation of {@code MiuiVolumeSeekBar$SeekBarAnimListener}. It only keeps
+     * resetView() safe; the stock seekbar drag animation is intentionally a no-op here.
+     */
+    private static void installFallbackAnimListener(View root) {
+        View bar = findSeekBar(root);
+        if (bar == null) return;
+        try {
+            ClassLoader cl = bar.getClass().getClassLoader();
+            if (cl == null) return;
+            Class<?> iface = Reflect.loadClass(
+                    cl, "com.android.systemui.miui.volume.MiuiVolumeSeekBar$SeekBarAnimListener");
+            if (iface == null || !iface.isInterface()) return;
+            InvocationHandler handler = (proxy, method, args) -> {
+                String name = method.getName();
+                if (method.getDeclaringClass() == Object.class) {
+                    if ("equals".equals(name)) return proxy == (args == null ? null : args[0]);
+                    if ("hashCode".equals(name)) return System.identityHashCode(proxy);
+                    if ("toString".equals(name)) return "VolumeSeekBarAnimListener";
+                    return null;
+                }
+                if ("getHeightArray".equals(name)) return new int[]{0, 0, 0, 0};
+                if ("resetView".equals(name)) {
+                    root.setScaleX(1f);
+                    root.setScaleY(1f);
+                    root.setTranslationY(0f);
+                }
+                return null;
+            };
+            Object listener = Proxy.newProxyInstance(cl, new Class<?>[]{iface}, handler);
+            for (Method m : bar.getClass().getMethods()) {
+                if (!"setSeekBarAnimListener".equals(m.getName()) || m.getParameterCount() != 1) {
+                    continue;
+                }
+                m.setAccessible(true);
+                m.invoke(bar, listener);
+                log("seekbar anim listener bound via fallback proxy");
+                return;
+            }
+        } catch (Throwable t) {
+            warn("could not install fallback seekbar anim listener", t);
+        }
     }
 
     private static boolean invokeBoolean(Object target, String name, boolean value) {
@@ -969,15 +1076,74 @@ public final class AppVolumeColumns {
         if (pages <= 1) return;
         int next = (sPage + delta + pages) % pages;
         if (next == sPage) return;
-        sPage = next;
-        apply();
+        animateToPage(next, delta);
     }
 
     private static void setPage(int page) {
         int pages = totalPages();
         if (page < 0 || page >= pages || page == sPage) return;
-        sPage = page;
-        apply();
+        animateToPage(page, page > sPage ? 1 : -1);
+    }
+
+    /**
+     * Slides the column strip out, rebuilds it for {@code next} and slides it back in. The
+     * container is the stock expanded columns container, so the dots stay put while only the
+     * columns move.
+     */
+    private static void animateToPage(int next, int delta) {
+        if (sPageAnimating) return;
+        Object controller = sController;
+        ViewGroup container = controller == null ? null : expandedContainer(controller);
+        Context ctx = context();
+        if (container == null || ctx == null || container.getWidth() == 0) {
+            sPage = next;
+            apply();
+            return;
+        }
+        sPageAnimating = true;
+        final float width = container.getWidth();
+        final float shift = -delta * Math.min(width * 0.35f, dp(ctx, 84f));
+        container.animate().cancel();
+        container.animate().translationX(shift).alpha(0.25f).setDuration(90L)
+                .withEndAction(() -> {
+                    try {
+                        Object current = sController;
+                        if (current == null || !isExpanded(current) || !container.isAttachedToWindow()) {
+                            sPageAnimating = false;
+                            container.setTranslationX(0f);
+                            container.setAlpha(1f);
+                            return;
+                        }
+                        sPage = next;
+                        apply();
+                        container.setTranslationX(-shift * 0.8f);
+                        container.setAlpha(0.25f);
+                        container.animate().translationX(0f).alpha(1f).setDuration(140L)
+                                .withEndAction(() -> {
+                                    sPageAnimating = false;
+                                    container.setTranslationX(0f);
+                                    container.setAlpha(1f);
+                                })
+                                .start();
+                    } catch (Throwable t) {
+                        sPageAnimating = false;
+                        container.setTranslationX(0f);
+                        container.setAlpha(1f);
+                        warn("page switch failed", t);
+                    }
+                })
+                .start();
+    }
+
+    private static void cancelPageAnimation(ViewGroup container) {
+        sPageAnimating = false;
+        if (container == null) return;
+        try {
+            container.animate().cancel();
+            container.setTranslationX(0f);
+            container.setAlpha(1f);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void removeStrip() {
