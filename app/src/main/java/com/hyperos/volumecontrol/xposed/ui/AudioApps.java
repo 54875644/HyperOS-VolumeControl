@@ -97,10 +97,6 @@ public final class AudioApps {
             if (a.foreground != b.foreground) return a.foreground ? -1 : 1;
             return a.label.compareToIgnoreCase(b.label);
         });
-        if (!out.isEmpty() && !out.get(0).foreground) {
-            // No top-task match (or top task is not playing): treat first active player as foreground.
-            out.get(0).foreground = true;
-        }
         return out;
     }
 

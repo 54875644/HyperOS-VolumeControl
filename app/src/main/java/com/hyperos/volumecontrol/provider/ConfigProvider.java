@@ -27,6 +27,7 @@ public final class ConfigProvider extends ContentProvider {
             return null;
         }
         ConfigStore store = ConfigStore.get(context);
+        markCallerIfNeeded(context, store);
         if (Bridge.METHOD_GET_STATE.equals(method)) {
             return store.snapshot().toBundle();
         }
@@ -53,6 +54,26 @@ public final class ConfigProvider extends ContentProvider {
             return state.toBundle();
         }
         return null;
+    }
+
+    private static void markCallerIfNeeded(Context context, ConfigStore store) {
+        int uid = Binder.getCallingUid();
+        if (uid == Process.myUid()) return;
+        if (uid == Process.SYSTEM_UID) {
+            store.markHookedQuiet(false);
+            return;
+        }
+        try {
+            String[] packages = context.getPackageManager().getPackagesForUid(uid);
+            if (packages == null) return;
+            for (String pkg : packages) {
+                if ("com.android.systemui".equals(pkg)) {
+                    store.markHookedQuiet(true);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static boolean isAllowedCaller(Context context) {

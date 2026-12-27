@@ -170,6 +170,7 @@ public final class SystemUiHooks {
                 String cls = e.getClassName();
                 if (cls.startsWith("com.android.systemui.volume.")
                         || cls.startsWith("com.android.systemui.miui.volume.")
+                        || cls.startsWith("com.hyperos.volumecontrol.xposed.")
                         || cls.startsWith("com.android.settingslib.volume.")) {
                     return true;
                 }

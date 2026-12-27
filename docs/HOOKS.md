@@ -23,7 +23,7 @@
 
 ## 连接状态握手
 
-`SystemUiHooks.install` 会尽早获取 Context 并调用 `StateClient.ensureStarted(..., "systemui")`，用受限 Provider 写入 `hooked_systemui` 时间戳。随后还会通过 `SystemUIApplication.attachBaseContext(Context)` / `onCreate()` 再调用一次（幂等）。
+`SystemUiHooks.install` 会尽早获取 Context 并调用 `StateClient.ensureStarted(..., "systemui")`，用受限 Provider 写入 `hooked_systemui` 时间戳。随后还会通过 `SystemUIApplication.attachBaseContext(Context)` / `onCreate()` 再调用一次（幂等）。握手写入失败时每 2 秒重试；同时，来自 SystemUI / `system_server` 的成功 Provider 调用本身也会静默写入对应标记，因此即使启动早期的显式握手写入失败，连接状态也能在首次成功读配置后恢复。
 
 `SystemServerHooks.install` 在回调可用时立即初始化，并在 `AudioService.systemReady()` 之后再次调用 `startBridge`，写入 `hooked_system`。第一个音量键路径也会惰性初始化缓存。模块 App 只有在两项时间戳都非 0 时显示“已连接”。
 
@@ -41,19 +41,22 @@
 
 ### 2. 三点按钮 → 新版分应用面板
 
-- Hook `MiuiVolumeDialogView.showH(Runnable)` 与 `notifyAccessibilityChanged(boolean)`：执行原方法后，在 `volume_expand_button` 的父容器上安装点击监听，并调用 `getExpandButton()` 注入锁定按钮。
+- Hook `MiuiVolumeDialogView.showH(Runnable)` 与 `notifyAccessibilityChanged(boolean)`：执行原方法后，在 `volume_expand_button` 上安装点击监听，并在 `MiuiVolumeDialogView` 的 `volume_dialog_container` 与 `miui_volume_ringer_layout` 之间插入独立锁定行。
 - 点击三点时，监听器调用 `MiuiVolumeDialogView.mCallback.onExpandClicked()`，最终进入 `VolumePanelViewController.onExpandClicked()`。
 - Hook `VolumePanelViewController.onExpandClicked()`：
   1. 同步读取最新配置；
   2. 如果不是控制中心或全屏音量面板，则跳过，保留原生行为；
   3. 读取原音量 Dialog 的窗口类型，显示 `VolumePanelHost`（透明全屏 `Dialog`）；
   4. 调用原生 `dismissH(1)` 关闭旧的小音量面板，返回空，不再执行原生展开。
-- 新版面板由 `VolumePanelSheetView` 实现：第一页媒体、前台播放应用、通话、铃声、闹钟；其他播放应用排第二页以后。
+- 新版面板由 `VolumeBarPanelView` 实现：原生 View 复刻系统竖向音量条与 Miuix 配色；第一页为媒体、前台播放应用、通话、铃声、闹钟五列，其他播放应用排第二页以后；支持横向滑动与页码点翻页。
+- 窗口属性在 `setContentView()` 之后设置，避免 Android 在安装 DecorView 时把 `MATCH_PARENT` 重置为 WRAP_CONTENT（上一版 115×1217 的细条问题）。窗口类型沿用原生音量 Dialog 的 `2020`，并设置透明背景、全屏、`Gravity.TOP` 与 trusted overlay。
 
 ### 3. 锁定按钮
 
-- 按钮位于 `MiuiVolumeDialogView` 内三点按钮（`volume_expand_button`）正下方，尺寸对齐三点按钮。
+- 锁定行位于 `volume_dialog_container` 之后、`miui_volume_ringer_layout` 之前，即小面板的“媒体音量条下方、静音按钮上方”；按钮本身为 40dp Miuix 圆形图标按钮，不会覆盖音量条。
 - 点击后通过 `StateClient.setLockedAsync` 写入模块配置；
+- 关闭功能时按钮 GONE，其父行高度收缩为 0；
+- 注入后调用原生 `MiuiVolumeDialogView.updateVolumePanelSize()`；Hook `MiuiVolumeDialogMotion.updateExpandBgSize()`，在原生尺寸计算之后按锁定行的高度扩展 `mExpandBgView`，避免锁定行落到玻璃背景之外；
 - `LockUi` 监听配置变化，更新所有已注入按钮的图标 / 可见性；
 - 关闭“启用音量面板增强”时按钮隐藏，并清除锁定。
 

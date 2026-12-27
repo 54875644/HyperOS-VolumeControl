@@ -42,6 +42,10 @@ public final class LockUi {
         boolean locked = feature && state.locked;
         lock.setVisibility(feature ? android.view.View.VISIBLE : android.view.View.GONE);
         lock.setLocked(locked);
+        try {
+            com.hyperos.volumecontrol.xposed.MiuiVolumeHooks.refreshPanelFor(lock);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void refreshAll() {

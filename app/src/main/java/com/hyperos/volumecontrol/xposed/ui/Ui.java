@@ -61,40 +61,42 @@ public final class Ui {
         boolean dark = (context.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         if (dark) {
+            // Miuix dark color roles: primary, surface, secondary, slider, tertiary.
             return new Palette(
                     true,
-                    0xFF141416,
-                    0xFF222225,
-                    0xFFF5F5F7,
-                    0xFF9C9CA6,
-                    0xFF4D90FF,
-                    0xFF34343A,
-                    0xFF2A2A2E,
+                    0xFF242424,
+                    0xFF292929,
+                    0xFFF2F2F2,
+                    0xB3FFFFFF,
+                    0xFF277AF7,
+                    0x26FFFFFF,
                     0x1AFFFFFF,
-                    0xFF1E2C44,
-                    0xFF82B4FF,
-                    0x2B4D90FF,
-                    0xFF9DC2FF,
-                    0xFF48484E,
-                    0xFF2C2C31,
-                    0xFF2A2A2E);
+                    0xFF393939,
+                    0xFF2B3B54,
+                    0xFF4788FF,
+                    0xFF2B3B54,
+                    0xFF99C7F1,
+                    0xFF4F4F4F,
+                    0xFF2A2A2A,
+                    0xFF3A3A3A);
         }
+        // Miuix light color roles.
         return new Palette(
                 false,
                 0xFFF7F7F9,
                 0xFFFFFFFF,
-                0xFF111114,
-                0xFF7C7C85,
+                0xFF000000,
+                0xFF8C93B0,
                 0xFF3482FF,
-                0xFFE5E5EA,
-                0xFFEDEDF1,
-                0x12000000,
-                0xFFEEF4FF,
+                0x0F000000,
+                0x1A000000,
+                0xFFE0E0E0,
+                0xFFEAF2FF,
                 0xFF3482FF,
-                0x1A3482FF,
-                0xFF2D6FE5,
-                0xFFD5D5DA,
-                0xFF141414,
+                0xFFEAF2FF,
+                0xFF3482FF,
+                0xFFD9D9D9,
+                0xFFE8E8E8,
                 0xFFF0F0F3);
     }
 

@@ -17,6 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Cross-process read/write cache for module settings.
@@ -45,6 +46,7 @@ public final class StateClient {
     private static volatile boolean sObserverRegistered = false;
     private static volatile boolean sStarted = false;
     private static volatile boolean sHookedMarked = false;
+    private static final AtomicInteger sMarkAttempts = new AtomicInteger(0);
     private static volatile String sProcessTag = null;
     private static volatile Context sAppContext = null;
     private static final AtomicBoolean sRefreshQueued = new AtomicBoolean(false);
@@ -245,9 +247,23 @@ public final class StateClient {
         sHookedMarked = true;
         EXECUTOR.execute(() -> {
             try {
-                app.getContentResolver().call(Bridge.STATE_URI, Bridge.METHOD_MARK_HOOKED, tag, null);
+                Bundle result = app.getContentResolver().call(
+                        Bridge.STATE_URI, Bridge.METHOD_MARK_HOOKED, tag, null);
+                if (result == null) {
+                    throw new IllegalStateException("mark_hooked returned null");
+                }
+                sMarkAttempts.set(0);
             } catch (Throwable ignored) {
                 sHookedMarked = false;
+                // Very early in boot the provider process may still be starting. Without a retry
+                // the module keeps working while the app forever reports "未连接". Keep retrying
+                // for a few minutes, but don't spin indefinitely.
+                if (sMarkAttempts.incrementAndGet() <= 120) {
+                    Handler h = sMainHandler;
+                    if (h != null) {
+                        h.postDelayed(() -> markHookedOnce(app), 2000L);
+                    }
+                }
             }
         });
     }

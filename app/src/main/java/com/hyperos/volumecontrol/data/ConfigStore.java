@@ -103,6 +103,18 @@ public final class ConfigStore {
         return snapshot();
     }
 
+    /**
+     * Mark a caller as connected without notifying observers. Successful SystemUI/system_server
+     * reads through the provider are themselves proof that the module is injected, and this
+     * avoids a notify -> get_state -> notify loop.
+     */
+    public synchronized void markHookedQuiet(boolean systemUi) {
+        String key = systemUi ? K_HOOKED_SYSTEMUI : K_HOOKED_SYSTEM;
+        if (prefs.getLong(key, 0L) == 0L) {
+            prefs.edit().putLong(key, System.currentTimeMillis()).apply();
+        }
+    }
+
     public boolean isEnabled() {
         return prefs.getBoolean(K_ENABLED, true);
     }
