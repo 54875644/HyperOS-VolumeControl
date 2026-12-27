@@ -23,6 +23,13 @@
 
 `com.android.systemui` 和 `system` 必须同时在 LSPosed 模块作用域中勾选；只启用模块总开关不会调用入口类。
 
+### 为什么不需要勾选 `miui.systemui.plugin`
+
+- `miui.systemui.plugin` 是 SystemUI 在运行时动态加载的插件 APK（设备路径 `/product/app/MIUISystemUIPlugin/`），音量面板类虽然来自该包，但**代码运行在 `com.android.systemui` 进程内**（同一 uid、同一 ClassLoader 树）。
+- LSPosed 的作用域按**宿主进程**注入，因此勾选“系统界面”即覆盖插件类；插件包自身不会启动独立进程，单独勾选它没有额外效果。
+- 分应用音量接口的调用身份同样是 SystemUI：其清单已声明 `MODIFY_AUDIO_ROUTING`、`MODIFY_AUDIO_SETTINGS`、`MODIFY_AUDIO_SETTINGS_PRIVILEGED`、`QUERY_AUDIO_STATE`、`STATUS_BAR_SERVICE` 等权限，增加作用域不会改变调用 uid 或权限。
+- 系统框架侧 `AudioService` / `MediaSessionRecord` 的 Hook 仍由 `system` 作用域负责；两侧都不能省略。
+
 ## 连接状态握手
 
 `SystemUiHooks.install` 会尽早获取 Context 并调用 `StateClient.ensureStarted(..., "systemui")`，用受限 Provider 写入 `hooked_systemui` 时间戳。随后还会通过 `SystemUIApplication.attachBaseContext(Context)` / `onCreate()` 再调用一次（幂等）。握手写入失败时每 2 秒重试；同时，来自 SystemUI / `system_server` 的成功 Provider 调用本身也会静默写入对应标记，因此即使启动早期的显式握手写入失败，连接状态也能在首次成功读配置后恢复。

@@ -47,6 +47,8 @@
    - **系统框架**（`system`，即 `system_server`）
 
    只打开模块总开关、没有勾选这两项时，系统界面和系统框架都不会注入。
+
+   > **不需要额外勾选 `miui.systemui.plugin`（系统界面组件）**：它是被 SystemUI 动态加载的插件 APK，音量面板类实际运行在 `com.android.systemui` 进程里，LSPosed 按进程注入，勾选“系统界面”已覆盖；单独勾选它也不会产生独立进程。
 5. 重启系统界面 / 重启手机后打开模块 App；首页“系统界面 / 系统框架”均显示已连接即表示 Hook 生效。
 6. 若模块处于关闭或未生效状态，可在模块 App 的“启用音量面板增强”中开启（默认开启）。
 
@@ -134,6 +136,7 @@ GitHub Actions：
 
 - 适配基于 HyperOS 3.0.305 的 SystemUI `16.03.251211.r` 与 Android 16 AOSP `system_server` 签名；系统更新后类名 / 方法签名 / 资源 ID 变化可能导致 Hook 不生效，需要重新适配。
 - 分应用音量依赖应用向系统上报 `AudioPlaybackConfiguration`；部分不遵循媒体会话 / 播放配置上报的应用可能无法出现在列表中。
+- 分应用音量接口的调用方是 SystemUI 进程本身（其清单已声明 `MODIFY_AUDIO_ROUTING`、`MODIFY_AUDIO_SETTINGS`、`MODIFY_AUDIO_SETTINGS_PRIVILEGED`、`QUERY_AUDIO_STATE`、`STATUS_BAR_SERVICE` 等权限），因此不需要通过增加 LSPosed 作用域来“换调用身份”；若某个 ROM 版本在 `AudioService` 里额外校验播放器归属，只会在日志中表现为 `SecurityException`，此时应用列仍显示但音量回退到已保存值。
 - HyperOS 的音量面板类位于动态加载的 `miui.systemui.plugin` 中，不是 SystemUI 主 APK 的 Compose `VolumeDialog`；模块通过该插件的类加载器定位 `MiuiVolumeDialogView` / `VolumePanelViewController`。极旧或极新的插件若改掉这些类和方法名，需要重新适配。
 - 锁定只针对媒体流；通话音量、铃声音量、闹钟音量与其他音量不受锁定约束。
 - 当前未提交至 LSPosed 官方模块仓库；请从本仓库 Releases 获取正式版本。
