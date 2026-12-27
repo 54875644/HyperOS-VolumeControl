@@ -100,6 +100,21 @@ public final class Ui {
                 0xFFF0F0F3);
     }
 
+    /**
+     * Returns a context that can safely call getSystemService(). Plugin contexts
+     * (PluginContextWrapper) return null from getApplicationContext(), so fall back to the
+     * context itself instead of dereferencing null.
+     */
+    public static Context safeApp(Context context) {
+        if (context == null) return null;
+        try {
+            Context app = context.getApplicationContext();
+            return app != null ? app : context;
+        } catch (Throwable ignored) {
+            return context;
+        }
+    }
+
     public static int dp(Context context, float value) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
                 context.getResources().getDisplayMetrics()));

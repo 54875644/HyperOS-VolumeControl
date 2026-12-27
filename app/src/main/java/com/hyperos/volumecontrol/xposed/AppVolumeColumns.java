@@ -20,15 +20,11 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.hyperos.volumecontrol.xposed.ui.AudioApps;
+import com.hyperos.volumecontrol.xposed.ui.Ui;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /**
  * Adds one extra volume column for the app that is currently playing, right behind the native
@@ -41,60 +37,174 @@ import java.util.Set;
 public final class AppVolumeColumns {
     private static final String TAG = "VolumeControl/Apps";
     private static final String PLUGIN = "miui.systemui.plugin";
+    private static final String COLUMN_CLASS = "com.android.systemui.miui.volume.VolumeColumn";
     private static final int PAGE_SIZE = 5;
     private static final int APP_STREAM_BASE = 1000;
+    private static final float COLUMN_WIDTH_DP = 48f;
+    private static final float COLUMN_HEIGHT_DP = 172f;
+    private static final float COLUMN_MARGIN_DP = 3f;
+    private static final float COLUMN_GAP_DP = 14f;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final List<View> OWN_VIEWS = new ArrayList<>();
     private static final List<Object> OWN_OBJECTS = new ArrayList<>();
-    private static final Map<View, int[]> SAVED_LAYOUT = new HashMap<>();
-    private static final Set<View> HIDDEN_SYSTEM_COLUMNS =
-            Collections.newSetFromMap(new IdentityHashMap<View, Boolean>());
-
-    private static volatile Object sController;
-    private static volatile Context sContext;
-    private static volatile AudioManager sAudio;
-    private static volatile boolean sCallbackRegistered;
-    private static volatile boolean sApplying;
-    private static Class<?> sColumnClass;
-    private static View sStrip;
-    private static ViewGroup sStripHost;
-    private static int sPage;
-    private static long sInternalUntil;
-    private static List<AudioApps.AppEntry> sApps = new ArrayList<>();
-
+    /** Original root LayoutParams width/height of stock columns, keyed by their root view. */
+    private static final java.util.Map<View, int[]> STOCK_ROOT_SIZE =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    /** Stock columns that we hid on page 2+, so page 1 can restore exactly those. */
+    private static final List<Object> HIDDEN_BY_US = new ArrayList<>();
     private static final Runnable RELOAD_AND_APPLY = () -> {
         reload();
         apply();
     };
 
+    private static volatile Object sController;
+    private static volatile Context sContext;
+    private static volatile AudioManager sAudio;
+    private static volatile boolean sCallbackRegistered;
+    private static volatile boolean sStateListening;
+    private static volatile boolean sLastEnabled;
+    private static volatile boolean sApplying;
+    private static volatile boolean sRestoring;
+    private static volatile boolean sNativeStyled;
+    private static volatile Class<?> sColumnClass;
+    private static View sStrip;
+    private static ViewGroup sStripHost;
+    private static boolean sContainerForced;
+    private static int sSavedContainerWidth = ViewGroup.LayoutParams.MATCH_PARENT;
+    private static int sPage;
+    private static long sInternalUntil;
+    private static List<AudioApps.AppEntry> sApps = new ArrayList<>();
+
+    private static boolean sTouchActive;
+    private static boolean sTouchSwiped;
+    private static float sTouchDownX;
+    private static float sTouchDownY;
+
     private AppVolumeColumns() {
+    }
+
+    public static void setColumnClass(Class<?> columnClass) {
+        if (columnClass != null) sColumnClass = columnClass;
     }
 
     /** Called when the stock panel window is shown. */
     public static void onPanelShown(Object controller) {
         remember(controller);
+        ensureStateListener();
         registerPlaybackCallback();
         sPage = 0;
+        MAIN.removeCallbacks(RELOAD_AND_APPLY);
         MAIN.postDelayed(RELOAD_AND_APPLY, 60L);
     }
 
     /** Called after the native expanded/collapsed transition. */
     public static void onExpandedChanged(Object controller) {
         remember(controller);
+        ensureStateListener();
         registerPlaybackCallback();
+        MAIN.removeCallbacks(RELOAD_AND_APPLY);
         MAIN.postDelayed(AppVolumeColumns::apply, 40L);
     }
 
-    /** Called when the native panel updates one of its own columns. */
+    /**
+     * Called synchronously on the main thread right before the native controller collapses the
+     * panel. The native collapse reparents every child of the expanded container into the
+     * collapsed one, so our extra columns must be removed first or they flash in the small panel.
+     */
+    public static void prepareCollapse() {
+        if (sApplying) return;
+        sApplying = true;
+        try {
+            Object controller = sController;
+            ViewGroup container = controller == null ? null : expandedContainer(controller);
+            if (container != null) clearOwnViews(container);
+            restoreContainerWidth(container);
+            removeStrip();
+            restoreNativeIfStyled();
+            sPage = 0;
+        } catch (Throwable t) {
+            warn("prepareCollapse failed", t);
+        } finally {
+            sApplying = false;
+        }
+    }
+
+    /**
+     * Called right after the native controller ran updateColumnH()/updateVolumeColumnH().
+     * updateColumnH() resets every stock column back to its 58 dp size and VISIBLE, so on the
+     * main page we re-apply the narrowed widths, and on extra pages we hide them again.
+     */
     public static void onColumnUpdated(Object column) {
-        if (column == null || !OWN_OBJECTS.contains(column)) return;
-        View view = columnView(column);
-        if (view != null) shrink(view, dp(view.getContext(), 48f));
+        if (sRestoring || sApplying) return;
+        Object controller = sController;
+        if (controller == null) return;
+        if (!isExpanded(controller) || !StateClient.get().enabled || sApps.isEmpty()) {
+            restoreNativeIfStyled();
+            return;
+        }
+        if (sPage == 0) {
+            styleNativeColumns(controller);
+        } else {
+            List<?> columns = controllerColumns(controller);
+            if (columns != null) hideSystemColumns(columns);
+        }
+    }
+
+    /**
+     * Horizontal swipe detection. It is fed from the plugin's own onInterceptTouchEvent hook, so
+     * it observes the same gesture the stock vertical sliders get. Vertical drags never switch
+     * the page; a mostly-horizontal drag longer than 48 dp does.
+     */
+    public static void handleTouch(MotionEvent event) {
+        if (event == null) return;
+        Object controller = sController;
+        if (controller == null || !isExpanded(controller) || totalPages() <= 1) {
+            sTouchActive = false;
+            return;
+        }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                sTouchActive = true;
+                sTouchSwiped = false;
+                sTouchDownX = event.getX();
+                sTouchDownY = event.getY();
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (!sTouchActive || sTouchSwiped) break;
+                float dx = event.getX() - sTouchDownX;
+                float dy = event.getY() - sTouchDownY;
+                float threshold = dp(context(), 48f);
+                if (Math.abs(dx) >= threshold && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    sTouchSwiped = true;
+                    final int delta = dx < 0 ? 1 : -1;
+                    MAIN.post(() -> switchPage(delta));
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                sTouchActive = false;
+                break;
+            default:
+                break;
+        }
     }
 
     private static void remember(Object controller) {
         if (controller != null) sController = controller;
+    }
+
+    /** React immediately when the module's master switch is turned off/on while expanded. */
+    private static void ensureStateListener() {
+        if (sStateListening) return;
+        sStateListening = true;
+        sLastEnabled = StateClient.get().enabled;
+        StateClient.addListener(state -> {
+            boolean enabled = state != null && state.enabled;
+            if (enabled == sLastEnabled) return;
+            sLastEnabled = enabled;
+            MAIN.post(AppVolumeColumns::apply);
+        });
     }
 
     private static void registerPlaybackCallback() {
@@ -155,16 +265,19 @@ public final class AppVolumeColumns {
     private static void applyInternal() {
         Object controller = sController;
         if (controller == null) return;
-        ViewGroup container = expandedContainer(controller);
         Context context = context();
+        ViewGroup container = expandedContainer(controller);
         boolean expanded = isExpanded(controller);
         if (!expanded || context == null || container == null || !StateClient.get().enabled) {
             detach();
             return;
         }
-        if (sApps.isEmpty()) reload();
+
+        // Reload every time the page is (re)built so stopped apps disappear and newly started
+        // apps get their own column.
+        reload();
         int pages = totalPages();
-        if (sPage >= pages) sPage = 0;
+        if (sPage < 0 || sPage >= pages) sPage = 0;
 
         List<Object> nativeColumns = new ArrayList<>();
         Object mediaColumn = null;
@@ -179,26 +292,35 @@ public final class AppVolumeColumns {
             }
         }
         View mediaView = mediaColumn == null ? null : columnView(mediaColumn);
-        // Native columns may sit inside their own wrapper, so work with the child of the
-        // container rather than the column's inner view.
         View mediaHost = mediaView == null ? null : hostIn(container, mediaView);
         log("expand: native=" + nativeColumns.size() + " media=" + (mediaView != null)
                 + " apps=" + sApps.size() + " pages=" + pages + " page=" + sPage);
 
         clearOwnViews(container);
 
+        if (sApps.isEmpty()) {
+            restoreContainerWidth(container);
+            restoreHiddenSystemColumns();
+            removeStrip();
+            restoreNativeIfStyled();
+            return;
+        }
+        // Keep the column strip at the stock 274 dp expanded content width on every page;
+        // otherwise page 2 with only one 48 dp app column would right-align inside the panel.
+        forceContainerWidth(container, context);
+
         if (sPage == 0) {
-            showSystemColumns(nativeColumns, true);
-            restoreSystemWidth(container, nativeColumns);
-            if (!sApps.isEmpty() && mediaHost != null) {
-                if (addAppColumn(container, mediaHost, sApps.get(0), 0)) {
-                    styleSystemColumns(container, nativeColumns);
-                } else {
+            restoreHiddenSystemColumns();
+            styleNativeColumns(controller);
+            if (mediaHost != null && mediaHost.getParent() == container) {
+                if (!addAppColumn(container, mediaHost, sApps.get(0), 0)) {
                     log("app column could not be added; keeping native columns");
                 }
+            } else {
+                warn("media host view not found; app column skipped", null);
             }
         } else {
-            showSystemColumns(nativeColumns, false);
+            hideSystemColumns(nativeColumns);
             int base = 1 + (sPage - 1) * PAGE_SIZE;
             for (int i = 0; i < PAGE_SIZE; i++) {
                 int index = base + i;
@@ -215,16 +337,117 @@ public final class AppVolumeColumns {
         Object controller = sController;
         ViewGroup container = controller == null ? null : expandedContainer(controller);
         if (container != null) clearOwnViews(container);
+        restoreContainerWidth(container);
         removeStrip();
         if (controller != null) {
             List<?> columns = controllerColumns(controller);
-            if (columns != null && container != null) {
-                List<Object> list = new ArrayList<>(columns);
-                showSystemColumns(list, true);
-                restoreSystemWidth(container, list);
+            // Only the expanded container is ours to restore: in the collapsed panel the stock
+            // controller deliberately keeps just the active column visible (others are GONE),
+            // so touching visibility there would stack all four columns in the small panel.
+            if (columns != null && isExpanded(controller)) {
+                restoreHiddenSystemColumns();
+            } else {
+                HIDDEN_BY_US.clear();
             }
         }
+        restoreNativeIfStyled();
         sPage = 0;
+    }
+
+    // ---------------------------------------------------------------- native restore
+
+    /**
+     * Re-runs the stock controller's updateColumnH() once, which puts every stock column back
+     * to the width, margins, visibility and icon tint the native code computed for the current
+     * expanded state.
+     */
+    private static void restoreNativeIfStyled() {
+        if (!sNativeStyled) return;
+        Object controller = sController;
+        if (controller == null) {
+            sNativeStyled = false;
+            return;
+        }
+        sRestoring = true;
+        List<?> columns = null;
+        try {
+            // The stock updateColumnH() resets margins and inner slider sizes, but it never
+            // touches the column root's LayoutParams (its width stays whatever we set). Put
+            // the original wrap_content width/height back first so the stock measure is exact.
+            restoreStockRootSizes();
+            columns = controllerColumns(controller);
+            if (columns != null && !columns.isEmpty()) {
+                Object first = columns.get(0);
+                Class<?> param = sColumnClass != null ? sColumnClass : first.getClass();
+                Method update = Reflect.findMethodExact(controller.getClass(), "updateColumnH", param);
+                if (update != null) {
+                    update.setAccessible(true);
+                    update.invoke(controller, first);
+                } else {
+                    fallbackRestoreNative(controller, columns);
+                }
+            }
+        } catch (Throwable t) {
+            warn("restoring native column sizes failed", t);
+            try {
+                if (columns != null) fallbackRestoreNative(controller, columns);
+            } catch (Throwable ignored) {
+            }
+        } finally {
+            sRestoring = false;
+            sNativeStyled = false;
+        }
+    }
+
+    private static void restoreStockRootSizes() {
+        synchronized (STOCK_ROOT_SIZE) {
+            for (java.util.Map.Entry<View, int[]> e : new ArrayList<>(STOCK_ROOT_SIZE.entrySet())) {
+                View root = e.getKey();
+                int[] size = e.getValue();
+                if (root == null || size == null) continue;
+                ViewGroup.LayoutParams lp = root.getLayoutParams();
+                if (lp != null) {
+                    lp.width = size[0];
+                    lp.height = size[1];
+                    root.setLayoutParams(lp);
+                }
+            }
+            STOCK_ROOT_SIZE.clear();
+        }
+    }
+
+    /** Manual fallback used only when updateColumnH cannot be invoked. */
+    private static void fallbackRestoreNative(Object controller, List<?> columns) {
+        boolean expanded = isExpanded(controller);
+        for (Object column : columns) {
+            View root = columnView(column);
+            if (root == null) continue;
+            ViewGroup.LayoutParams lp = root.getLayoutParams();
+            if (lp == null) continue;
+            lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (expanded && lp instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams m = (ViewGroup.MarginLayoutParams) lp;
+                Object stream = invokeNoArg(column, "getStream");
+                boolean last = stream instanceof Integer
+                        && (Integer) stream == AudioManager.STREAM_NOTIFICATION;
+                m.leftMargin = 0;
+                m.rightMargin = last ? 0 : dp(root.getContext(), COLUMN_GAP_DP);
+            }
+            root.setLayoutParams(lp);
+            if (!expanded) continue;
+            int w = dp(root.getContext(), 58f);
+            int h = dp(root.getContext(), COLUMN_HEIGHT_DP);
+            for (String name : new String[]{"slider", "progressViewBg", "progressView"}) {
+                Object child = Reflect.getField(column, name);
+                if (!(child instanceof View)) continue;
+                View v = (View) child;
+                ViewGroup.LayoutParams clp = v.getLayoutParams();
+                if (clp == null) continue;
+                clp.width = w;
+                clp.height = h;
+                v.setLayoutParams(clp);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- columns
@@ -253,11 +476,13 @@ public final class AppVolumeColumns {
         if (pluginColumn != null) {
             View view = columnView(pluginColumn);
             if (view != null) {
-                if (view.getParent() == null) {
-                    container.addView(view, defaultParams());
+                if (view.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) view.getParent()).removeView(view);
                 }
+                container.addView(view, defaultParams());
                 host = hostIn(container, view);
-                if (host != null && host.getParent() == container) wire(pluginColumn, entry);
+                if (host == null) host = view;
+                if (host.getParent() == container) wire(pluginColumn, entry);
             }
         }
         if (host == null || host.getParent() != container) {
@@ -268,16 +493,19 @@ public final class AppVolumeColumns {
             log("no way to build an app column for " + entry.pkg);
             return false;
         }
+        if (host.getParent() == null) container.addView(host, defaultParams());
+
         ViewGroup.LayoutParams lp = host.getLayoutParams();
         if (lp == null) lp = defaultParams();
-        lp.width = dp(container.getContext(), 48f);
+        int width = dp(container.getContext(), COLUMN_WIDTH_DP);
+        int margin = dp(container.getContext(), COLUMN_MARGIN_DP);
+        lp.width = width;
         if (lp instanceof ViewGroup.MarginLayoutParams) {
-            ViewGroup.MarginLayoutParams margin = (ViewGroup.MarginLayoutParams) lp;
-            margin.leftMargin = dp(container.getContext(), 3f);
-            margin.rightMargin = dp(container.getContext(), 3f);
+            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+            mlp.leftMargin = margin;
+            mlp.rightMargin = margin;
         }
-        if (host.getParent() == container && afterView != null
-                && afterView.getParent() == container) {
+        if (afterView != null && afterView.getParent() == container) {
             int target = container.indexOfChild(afterView) + 1 + slot;
             target = Math.max(0, Math.min(target, container.getChildCount() - 1));
             if (container.indexOfChild(host) != target) {
@@ -286,18 +514,17 @@ public final class AppVolumeColumns {
             } else {
                 host.setLayoutParams(lp);
             }
-        } else if (host.getParent() == null) {
-            int index = container.getChildCount();
-            if (afterView != null && afterView.getParent() == container) {
-                index = container.indexOfChild(afterView) + 1 + slot;
-            }
-            index = Math.max(0, Math.min(index, container.getChildCount()));
-            container.addView(host, index, lp);
         } else {
             host.setLayoutParams(lp);
         }
+
+        if (pluginColumn != null) {
+            shrinkNativeColumn(pluginColumn);
+            OWN_OBJECTS.add(pluginColumn);
+        } else {
+            shrinkFallbackColumn(host);
+        }
         OWN_VIEWS.add(host);
-        if (pluginColumn != null) OWN_OBJECTS.add(pluginColumn);
         log("app column added: " + entry.pkg + " native=" + (pluginColumn != null));
         return true;
     }
@@ -321,9 +548,17 @@ public final class AppVolumeColumns {
     private static Object newNativeColumn(ViewGroup container, int slot) throws Exception {
         Class<?> columnClass = sColumnClass;
         if (columnClass == null) {
-            columnClass = Reflect.loadClass(container.getClass().getClassLoader(),
-                    "com.android.systemui.miui.volume.VolumeColumn");
-            if (columnClass == null) return null;
+            // LinearLayout / View are boot classes: their getClassLoader() is null. The
+            // VolumeColumn class must be loaded through the plugin controller's class loader.
+            Object controller = sController;
+            ClassLoader cl = controller != null
+                    ? controller.getClass().getClassLoader()
+                    : AppVolumeColumns.class.getClassLoader();
+            columnClass = Reflect.loadClass(cl, COLUMN_CLASS);
+            if (columnClass == null) {
+                warn("VolumeColumn class not loadable with plugin classloader", null);
+                return null;
+            }
             sColumnClass = columnClass;
         }
         Object column = columnClass.getDeclaredConstructor().newInstance();
@@ -334,18 +569,27 @@ public final class AppVolumeColumns {
                 break;
             }
         }
-        if (init == null) return null;
+        if (init == null) {
+            warn("VolumeColumn.initColumn(Context,ViewGroup,int,boolean,boolean,boolean) not found", null);
+            return null;
+        }
         init.setAccessible(true);
         Class<?>[] types = init.getParameterTypes();
         Object[] args = new Object[6];
+        // z2=important, z3=isNeedShowDialog, z4=expanded. Never pass expanded=true here:
+        // setExpanded() runs before the layout is inflated and touches the not-yet-created icon.
+        boolean[] booleanArgs = {true, true, false};
+        int booleanIndex = 0;
+        Context ctx = context();
+        if (ctx == null) ctx = container.getContext();
         for (int i = 0; i < 6; i++) {
             Class<?> type = types[i];
             if (type == int.class || type == Integer.class) {
                 args[i] = APP_STREAM_BASE + slot;
             } else if (type == boolean.class || type == Boolean.class) {
-                args[i] = Boolean.TRUE;
+                args[i] = booleanIndex < booleanArgs.length ? booleanArgs[booleanIndex++] : Boolean.FALSE;
             } else if (Context.class.isAssignableFrom(type)) {
-                args[i] = container.getContext();
+                args[i] = ctx;
             } else if (ViewGroup.class.isAssignableFrom(type)) {
                 args[i] = container;
             } else {
@@ -353,7 +597,29 @@ public final class AppVolumeColumns {
             }
         }
         init.invoke(column, args);
+        // Now the view, seekbar and icon exist, so it is safe to switch the column to its
+        // expanded look and apply the native expanded 4-stream sizing.
+        invokeBoolean(column, "setExpanded", true);
+        invokeBoolean(column, "setSliderResource", true);
+        invokeBoolean(column, "setSliderTintColorList", true);
+        Method setSize = Reflect.findMethodExact(columnClass, "setSize", boolean.class, boolean.class);
+        if (setSize != null) {
+            setSize.setAccessible(true);
+            setSize.invoke(column, Boolean.TRUE, Boolean.TRUE);
+        }
         return column;
+    }
+
+    private static boolean invokeBoolean(Object target, String name, boolean value) {
+        try {
+            Method m = Reflect.findMethodExact(target.getClass(), name, boolean.class);
+            if (m == null) return false;
+            m.setAccessible(true);
+            m.invoke(target, value);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** Fallback: inflate the stock column layout so the look still matches. */
@@ -372,6 +638,7 @@ public final class AppVolumeColumns {
             if (icon == null) icon = findChild(column, ImageView.class);
             if (icon != null) {
                 if (entry.icon != null) icon.setImageDrawable(entry.icon);
+                icon.setImageTintList(null);
                 icon.setContentDescription(entry.label);
             }
             View bar = findSeekBar(column);
@@ -391,10 +658,20 @@ public final class AppVolumeColumns {
         Object iconObject = Reflect.getField(column, "icon");
         if (!(iconObject instanceof ImageView)) iconObject = Reflect.getField(column, "mIcon");
         if (iconObject instanceof ImageView) {
-            ImageView icon = (ImageView) iconObject;
+            final ImageView icon = (ImageView) iconObject;
             if (entry.icon != null) icon.setImageDrawable(entry.icon);
+            // The native updateIconColor() uses a 200 ms color transition on this ImageView's
+            // tint list. Clear it now and once more after the transition settles so app icons
+            // keep their real colors instead of becoming a monochrome silhouette.
+            icon.setImageTintList(null);
             icon.setContentDescription(entry.label);
             icon.setVisibility(View.VISIBLE);
+            MAIN.postDelayed(() -> {
+                try {
+                    icon.setImageTintList(null);
+                } catch (Throwable ignored) {
+                }
+            }, 320L);
         }
         Object title = Reflect.getField(column, "title");
         if (title instanceof TextView) ((TextView) title).setText(entry.label);
@@ -404,7 +681,6 @@ public final class AppVolumeColumns {
         if (sliderObject instanceof SeekBar) {
             wireSlider((SeekBar) sliderObject, view, entry);
         }
-        if (view != null) shrink(view, dp(view.getContext(), 48f));
     }
 
     private static void wireSlider(SeekBar slider, View root, AudioApps.AppEntry entry) {
@@ -462,90 +738,154 @@ public final class AppVolumeColumns {
         }
     }
 
-    private static void styleSystemColumns(ViewGroup container, List<Object> columns) {
+    /**
+     * Narrows a native column to 48 dp (plus 3 dp side margins) so five columns — four stock
+     * columns and our app column — fit the stock 274 dp expanded content width:
+     * 5 * (48 + 3 + 3) = 270 dp <= 274 dp.
+     */
+    private static void styleNativeColumns(Object controller) {
+        List<?> columns = controllerColumns(controller);
+        if (columns == null) return;
+        int styled = 0;
         for (Object column : columns) {
-            View view = columnView(column);
-            if (view == null) continue;
-            View target = directChild(container, view);
-            saveLayout(target);
-            shrink(target, dp(view.getContext(), 48f));
-            if (target != view) shrink(view, ViewGroup.LayoutParams.MATCH_PARENT);
+            if (column == null) continue;
+            shrinkNativeColumn(column);
+            styled++;
         }
+        if (styled > 0) sNativeStyled = true;
     }
 
-    /** Walks up to the child of {@code container} that actually holds {@code view}. */
-    private static View directChild(ViewGroup container, View view) {
-        View current = view;
-        for (int i = 0; i < 6 && current != null; i++) {
-            Object parent = current.getParent();
-            if (parent == container) return current;
-            current = parent instanceof View ? (View) parent : null;
-        }
-        return view;
-    }
-
-    private static void shrink(View view, int width) {
-        if (view == null) return;
-        ViewGroup.LayoutParams lp = view.getLayoutParams();
-        if (lp == null) return;
-        if (lp instanceof LinearLayout.LayoutParams) {
-            LinearLayout.LayoutParams linear = (LinearLayout.LayoutParams) lp;
-            linear.width = width;
-            linear.leftMargin = dp(view.getContext(), 3f);
-            linear.rightMargin = dp(view.getContext(), 3f);
-        } else if (lp instanceof ViewGroup.MarginLayoutParams) {
-            ViewGroup.MarginLayoutParams margin = (ViewGroup.MarginLayoutParams) lp;
-            margin.width = width;
-            margin.leftMargin = dp(view.getContext(), 3f);
-            margin.rightMargin = dp(view.getContext(), 3f);
-        } else {
-            lp.width = width;
-        }
-        view.setLayoutParams(lp);
-    }
-
-    private static void saveLayout(View view) {
-        if (view == null || SAVED_LAYOUT.containsKey(view)) return;
-        ViewGroup.LayoutParams lp = view.getLayoutParams();
-        if (lp == null) return;
-        int left = 0;
-        int right = 0;
-        if (lp instanceof ViewGroup.MarginLayoutParams) {
-            left = ((ViewGroup.MarginLayoutParams) lp).leftMargin;
-            right = ((ViewGroup.MarginLayoutParams) lp).rightMargin;
-        }
-        SAVED_LAYOUT.put(view, new int[]{lp.width, lp.height, left, right});
-    }
-
-    private static void restoreSystemWidth(ViewGroup container, List<Object> columns) {
-        for (Object column : columns) {
-            View view = columnView(column);
-            if (view == null) continue;
-            View target = directChild(container, view);
-            int[] saved = SAVED_LAYOUT.remove(target);
-            if (saved == null) continue;
-            ViewGroup.LayoutParams lp = target.getLayoutParams();
-            if (lp == null) continue;
-            lp.width = saved[0];
-            lp.height = saved[1];
-            if (lp instanceof ViewGroup.MarginLayoutParams) {
-                ((ViewGroup.MarginLayoutParams) lp).leftMargin = saved[2];
-                ((ViewGroup.MarginLayoutParams) lp).rightMargin = saved[3];
+    private static void shrinkNativeColumn(Object column) {
+        View root = columnView(column);
+        if (root == null) return;
+        Context context = root.getContext();
+        int width = dp(context, COLUMN_WIDTH_DP);
+        int height = dp(context, COLUMN_HEIGHT_DP);
+        int margin = dp(context, COLUMN_MARGIN_DP);
+        ViewGroup.LayoutParams lp = root.getLayoutParams();
+        if (lp != null) {
+            synchronized (STOCK_ROOT_SIZE) {
+                if (!STOCK_ROOT_SIZE.containsKey(root)) {
+                    STOCK_ROOT_SIZE.put(root, new int[]{lp.width, lp.height});
+                }
             }
-            target.setLayoutParams(lp);
+            lp.width = width;
+            if (lp instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                mlp.leftMargin = margin;
+                mlp.rightMargin = margin;
+            }
+            root.setLayoutParams(lp);
+        }
+        // The inner seekbar / progress background / progress fill are vertically oriented and
+        // were sized to 58 x 172 dp by native setSize(); they must follow the 48 dp host width
+        // or they overflow into the neighbouring column.
+        for (String name : new String[]{"slider", "progressViewBg", "progressView"}) {
+            Object child = Reflect.getField(column, name);
+            if (!(child instanceof View)) continue;
+            View view = (View) child;
+            ViewGroup.LayoutParams clp = view.getLayoutParams();
+            if (clp == null) continue;
+            clp.width = width;
+            clp.height = height;
+            view.setLayoutParams(clp);
         }
     }
 
-    private static void showSystemColumns(List<Object> columns, boolean visible) {
-        for (Object column : columns) {
-            View view = columnView(column);
-            if (view == null) continue;
-            if (visible) {
-                if (HIDDEN_SYSTEM_COLUMNS.remove(view)) view.setVisibility(View.VISIBLE);
-            } else {
-                HIDDEN_SYSTEM_COLUMNS.add(view);
+    private static void shrinkFallbackColumn(View root) {
+        if (root == null) return;
+        int width = dp(root.getContext(), COLUMN_WIDTH_DP);
+        int height = dp(root.getContext(), COLUMN_HEIGHT_DP);
+        View bar = findSeekBar(root);
+        if (bar != null) {
+            ViewGroup.LayoutParams lp = bar.getLayoutParams();
+            if (lp != null) {
+                lp.width = width;
+                lp.height = height;
+                bar.setLayoutParams(lp);
+            }
+        }
+        View progress = findProgressView(root);
+        if (progress != null) {
+            Object parent = progress.getParent();
+            if (parent instanceof View && parent.getClass().getName().contains("RoundRect")) {
+                View bg = (View) parent;
+                ViewGroup.LayoutParams blp = bg.getLayoutParams();
+                if (blp != null) {
+                    blp.width = width;
+                    blp.height = height;
+                    bg.setLayoutParams(blp);
+                }
+            }
+            ViewGroup.LayoutParams plp = progress.getLayoutParams();
+            if (plp != null) {
+                plp.width = width;
+                plp.height = height;
+                progress.setLayoutParams(plp);
+            }
+        }
+    }
+
+    private static void forceContainerWidth(ViewGroup container, Context context) {
+        if (container == null) return;
+        ViewGroup.LayoutParams lp = container.getLayoutParams();
+        if (lp == null) return;
+        if (!sContainerForced) {
+            sSavedContainerWidth = lp.width;
+            sContainerForced = true;
+        }
+        int width = expandedContentWidth(context);
+        if (lp.width != width) {
+            lp.width = width;
+            container.setLayoutParams(lp);
+        }
+    }
+
+    private static void restoreContainerWidth(ViewGroup container) {
+        if (!sContainerForced) return;
+        sContainerForced = false;
+        if (container == null) return;
+        ViewGroup.LayoutParams lp = container.getLayoutParams();
+        if (lp != null && lp.width != sSavedContainerWidth) {
+            lp.width = sSavedContainerWidth;
+            container.setLayoutParams(lp);
+        }
+    }
+
+    private static int expandedContentWidth(Context context) {
+        try {
+            int id = context.getResources().getIdentifier(
+                    "miui_volume_content_width_expanded_4stream", "dimen", PLUGIN);
+            if (id != 0) return context.getResources().getDimensionPixelSize(id);
+        } catch (Throwable ignored) {
+        }
+        return dp(context, 274f);
+    }
+
+    /**
+     * Hides the stock columns for page 2+, remembering only the ones that were actually visible
+     * so non-expanded streams (stream 10 / >=100 / notification when single) stay GONE.
+     */
+    private static void hideSystemColumns(List<?> columns) {
+        synchronized (HIDDEN_BY_US) {
+            for (Object column : columns) {
+                View view = columnView(column);
+                if (view == null) continue;
+                if (view.getVisibility() != View.GONE && !HIDDEN_BY_US.contains(column)) {
+                    HIDDEN_BY_US.add(column);
+                }
                 view.setVisibility(View.GONE);
             }
+        }
+    }
+
+    private static void restoreHiddenSystemColumns() {
+        synchronized (HIDDEN_BY_US) {
+            for (Object column : HIDDEN_BY_US) {
+                View view = columnView(column);
+                if (view != null) view.setVisibility(View.VISIBLE);
+            }
+            HIDDEN_BY_US.clear();
         }
     }
 
@@ -558,17 +898,21 @@ public final class AppVolumeColumns {
         }
         ViewGroup host = stripHost(container);
         if (host == null) return;
-        if (sStrip == null || sStripHost != host) {
+        boolean rebuild = sStrip == null || sStripHost != host;
+        if (!rebuild && sStrip instanceof ViewGroup) {
+            rebuild = ((ViewGroup) sStrip).getChildCount() != pages;
+        }
+        if (rebuild) {
             removeStrip();
             sStrip = buildStrip(context, pages);
             sStripHost = host;
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 18f),
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 12f),
                     Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            lp.bottomMargin = dp(context, 2f);
+            lp.bottomMargin = 0;
             host.addView(sStrip, lp);
-            updateDots();
         }
+        updateDots();
     }
 
     private static ViewGroup stripHost(ViewGroup container) {
@@ -586,9 +930,12 @@ public final class AppVolumeColumns {
         strip.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0x33000000);
-        bg.setCornerRadius(dp(context, 9f));
+        bg.setCornerRadius(dp(context, 6f));
         strip.setBackground(bg);
         strip.setPadding(dp(context, 8f), 0, dp(context, 8f), 0);
+        strip.setClickable(true);
+        strip.setContentDescription("切换应用音量页");
+        strip.setOnClickListener(v -> switchPage(1));
         for (int i = 0; i < pages; i++) {
             View dot = new View(context);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(context, 5f),
@@ -596,32 +943,12 @@ public final class AppVolumeColumns {
             lp.leftMargin = dp(context, 2f);
             lp.rightMargin = dp(context, 2f);
             dot.setLayoutParams(lp);
+            final int page = i;
+            dot.setClickable(true);
+            dot.setContentDescription("第 " + (i + 1) + " 页");
+            dot.setOnClickListener(v -> setPage(page));
             strip.addView(dot);
         }
-        strip.setOnTouchListener(new View.OnTouchListener() {
-            private float downX;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downX = event.getX();
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        float dx = event.getX() - downX;
-                        if (dx < -dp(context, 12f)) {
-                            switchPage(1);
-                        } else if (dx > dp(context, 12f)) {
-                            switchPage(-1);
-                        } else {
-                            switchPage(1);
-                        }
-                        return true;
-                    default:
-                        return true;
-                }
-            }
-        });
         return strip;
     }
 
@@ -643,6 +970,13 @@ public final class AppVolumeColumns {
         int next = (sPage + delta + pages) % pages;
         if (next == sPage) return;
         sPage = next;
+        apply();
+    }
+
+    private static void setPage(int page) {
+        int pages = totalPages();
+        if (page < 0 || page >= pages || page == sPage) return;
+        sPage = page;
         apply();
     }
 
@@ -670,10 +1004,21 @@ public final class AppVolumeColumns {
                 Object expanded = Reflect.getField(group, "mColumnsExpanded");
                 if (expanded instanceof ViewGroup) return (ViewGroup) expanded;
             }
-            View found = ((View) view).findViewById(0x7f0a050c);
-            if (found instanceof ViewGroup) return (ViewGroup) found;
+            int id = pluginId(((View) view).getContext(), "volume_dialog_columns");
+            if (id != 0) {
+                View found = ((View) view).findViewById(id);
+                if (found instanceof ViewGroup) return (ViewGroup) found;
+            }
         }
         return null;
+    }
+
+    private static int pluginId(Context context, String name) {
+        try {
+            return context.getResources().getIdentifier(name, "id", PLUGIN);
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     private static List<?> controllerColumns(Object controller) {
@@ -771,8 +1116,9 @@ public final class AppVolumeColumns {
         Context context = context();
         if (context == null) return null;
         try {
-            manager = (AudioManager) context.getApplicationContext()
-                    .getSystemService(Context.AUDIO_SERVICE);
+            // The plugin context's getApplicationContext() returns null; never call it directly.
+            Context app = Ui.safeApp(context);
+            manager = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
             sAudio = manager;
         } catch (Throwable ignored) {
         }

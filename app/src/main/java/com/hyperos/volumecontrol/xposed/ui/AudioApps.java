@@ -9,6 +9,8 @@ import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 
+import com.hyperos.volumecontrol.xposed.MiuiVolumeHooks;
+
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -40,6 +42,7 @@ public final class AudioApps {
     private static Method sGetPlayerVolume;
     private static Method sSetPlayerVolume;
     private static boolean sPlayerMethodsResolved;
+    private static boolean sWriteFailureLogged;
 
     private AudioApps() {
     }
@@ -153,7 +156,11 @@ public final class AudioApps {
         for (AudioPlaybackConfiguration config : configs) {
             try {
                 sSetPlayerVolume.invoke(am, config, value);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                if (!sWriteFailureLogged) {
+                    sWriteFailureLogged = true;
+                    MiuiVolumeHooks.logWarning("AudioManager.setPlayerVolume failed: " + t);
+                }
             }
         }
     }
@@ -161,6 +168,26 @@ public final class AudioApps {
     private static float clamp(float value) {
         if (Float.isNaN(value)) return 1f;
         return Math.max(0f, Math.min(1f, value));
+    }
+
+    private static void resolvePlayerMethods() {
+        if (sPlayerMethodsResolved) return;
+        sPlayerMethodsResolved = true;
+        try {
+            Class<?> cls = AudioManager.class;
+            // HyperOS adds these two native app-level volume methods to its AudioManager. The
+            // stock sound-assistant panel (音质音效 / playervolume) uses the very same methods.
+            sGetPlayerVolume = cls.getMethod("getPlayerVolume", String.class);
+            sSetPlayerVolume = cls.getMethod("setPlayerVolume", AudioPlaybackConfiguration.class, float.class);
+            try {
+                sGetPlayerVolume.setAccessible(true);
+                sSetPlayerVolume.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+            MiuiVolumeHooks.logInfo("AudioManager.getPlayerVolume/setPlayerVolume resolved");
+        } catch (Throwable t) {
+            MiuiVolumeHooks.logWarning("AudioManager player-volume API not found: " + t);
+        }
     }
 
     private static void resolveConfigMethods() {
@@ -218,16 +245,5 @@ public final class AudioApps {
         if (sGetPlayerState == null) return -1;
         Object v = sGetPlayerState.invoke(config);
         return v instanceof Number ? ((Number) v).intValue() : -1;
-    }
-
-    private static void resolvePlayerMethods() {
-        if (sPlayerMethodsResolved) return;
-        sPlayerMethodsResolved = true;
-        try {
-            Class<?> cls = AudioManager.class;
-            sGetPlayerVolume = cls.getMethod("getPlayerVolume", String.class);
-            sSetPlayerVolume = cls.getMethod("setPlayerVolume", AudioPlaybackConfiguration.class, float.class);
-        } catch (Throwable ignored) {
-        }
     }
 }

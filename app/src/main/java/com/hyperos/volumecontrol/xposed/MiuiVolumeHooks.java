@@ -2,6 +2,8 @@ package com.hyperos.volumecontrol.xposed;
 
 import android.content.Context;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -29,6 +31,8 @@ public final class MiuiVolumeHooks {
     private static final String CONTROLLER =
             "com.android.systemui.miui.volume.VolumePanelViewController";
     private static final String COLUMN = "com.android.systemui.miui.volume.VolumeColumn";
+    private static final String RINGER =
+            "com.android.systemui.miui.volume.MiuiRingerModeLayout";
     private static final String PLUGIN_INJECTOR = "com.miui.systemui.plugin.PluginInstanceInjector";
     private static final String PLUGIN_PACKAGE = "miui.systemui.plugin";
     private static final int MAX_DISCOVERY_ATTEMPTS = 120;
@@ -37,19 +41,51 @@ public final class MiuiVolumeHooks {
             new android.os.Handler(android.os.Looper.getMainLooper());
     private static final Object LOCK = new Object();
     private static final Object LOCK_ROW_TAG = new Object();
+    private static final Object LOCK_DIVIDER_TAG = new Object();
 
     private static volatile XposedModule sModule;
     private static volatile ClassLoader sSystemUiLoader;
     private static volatile boolean sHooked;
     private static volatile boolean sLoaderHookInstalled;
+    private static volatile boolean sHiddenApiTried;
 
     private MiuiVolumeHooks() {
+    }
+
+    /**
+     * HyperOS adds getPlayerVolume(String) / setPlayerVolume(AudioPlaybackConfiguration, float)
+     * to AudioManager as hidden framework methods. They are not in AOSP's SDK stubs, so make
+     * sure reflection on them is allowed in the SystemUI process. This is the well-known
+     * VMRuntime.setHiddenApiExemptions("L") bootstrap; if a ROM blocks it the call fails
+     * harmlessly and the reflection lookup is simply logged as unavailable.
+     */
+    private static void exemptHiddenApiOnce() {
+        if (sHiddenApiTried) return;
+        sHiddenApiTried = true;
+        try {
+            Method forName = Class.class.getDeclaredMethod("forName", String.class);
+            Method getDeclaredMethod = Class.class.getDeclaredMethod(
+                    "getDeclaredMethod", String.class, Class[].class);
+            Class<?> vmRuntime = (Class<?>) forName.invoke(null, "dalvik.system.VMRuntime");
+            Method getRuntime = (Method) getDeclaredMethod.invoke(
+                    vmRuntime, "getRuntime", (Object) null);
+            Method setExemptions = (Method) getDeclaredMethod.invoke(
+                    vmRuntime, "setHiddenApiExemptions", new Object[]{new Class[]{String[].class}});
+            if (getRuntime != null && setExemptions != null) {
+                Object runtime = getRuntime.invoke(null);
+                setExemptions.invoke(runtime, (Object) new String[]{"L"});
+                logInfo("hidden API exemptions installed for AudioManager player-volume methods");
+            }
+        } catch (Throwable t) {
+            logInfo("hidden API exemption bootstrap unavailable: " + t);
+        }
     }
 
     public static void install(XposedModule module, ClassLoader systemUiLoader) {
         if (module == null || systemUiLoader == null) return;
         sModule = module;
         sSystemUiLoader = systemUiLoader;
+        exemptHiddenApiOnce();
         LockUi.init();
         installClassLoaderHook(module);
         tryHook(classLoaderFromInjector(systemUiLoader));
@@ -143,7 +179,13 @@ public final class MiuiVolumeHooks {
                 Class<?> viewClass = Class.forName(VIEW, false, pluginLoader);
                 Class<?> controllerClass = Class.forName(CONTROLLER, false, pluginLoader);
                 Class<?> columnClass = Class.forName(COLUMN, false, pluginLoader);
-                injectHooks(viewClass, controllerClass, columnClass);
+                Class<?> ringerClass = null;
+                try {
+                    ringerClass = Class.forName(RINGER, false, pluginLoader);
+                } catch (Throwable ignored) {
+                }
+                AppVolumeColumns.setColumnClass(columnClass);
+                injectHooks(viewClass, controllerClass, columnClass, ringerClass);
                 sHooked = true;
                 if (sModule != null) {
                     sModule.log(Log.INFO, TAG, "MIUI volume plugin hooks installed: " + pluginLoader);
@@ -157,7 +199,7 @@ public final class MiuiVolumeHooks {
     }
 
     private static void injectHooks(Class<?> viewClass, Class<?> controllerClass,
-                                    Class<?> columnClass) {
+                                    Class<?> columnClass, Class<?> ringerClass) {
         Method showView = Reflect.findMethodExact(viewClass, "showH", Runnable.class);
         if (showView != null) {
             hook(showView, new Hooker() {
@@ -212,8 +254,20 @@ public final class MiuiVolumeHooks {
             hook(expanded, new Hooker() {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
+                    Object arg = chain.getArg(0);
+                    if (Boolean.FALSE.equals(arg)) {
+                        try {
+                            AppVolumeColumns.prepareCollapse();
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     Object result = chain.proceed();
                     Object controller = chain.getThisObject();
+                    try {
+                        Object value = Reflect.getField(controller, "mExpanded");
+                        if (value instanceof Boolean) LockUi.setExpanded((Boolean) value);
+                    } catch (Throwable ignored) {
+                    }
                     AppVolumeColumns.onExpandedChanged(controller);
                     return result;
                 }
@@ -222,10 +276,12 @@ public final class MiuiVolumeHooks {
             warn("VolumePanelViewController.updateExpandedH not found");
         }
 
-        Method updateColumn = Reflect.findMethodExact(
-                controllerClass, "updateVolumeColumnH", columnClass);
-        if (updateColumn != null) {
-            hook(updateColumn, new Hooker() {
+        // updateColumnH(VolumeColumn) is the native pass that re-applies setSize() to every
+        // stock column; re-apply our narrowed widths after it runs.
+        Method updateColumnLayout = Reflect.findMethodExact(
+                controllerClass, "updateColumnH", columnClass);
+        if (updateColumnLayout != null) {
+            hook(updateColumnLayout, new Hooker() {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
                     Object result = chain.proceed();
@@ -238,6 +294,66 @@ public final class MiuiVolumeHooks {
                     return result;
                 }
             });
+        }
+
+        Method updateColumn = Reflect.findMethodExact(
+                controllerClass, "updateVolumeColumnH", columnClass);
+        if (updateColumn != null) {
+            hook(updateColumn, new Hooker() {
+                @Override
+                public Object intercept(Chain chain) throws Throwable {
+                    Object result = chain.proceed();
+                    Object column = chain.getArg(0);
+                    try {
+                        NativeVolumeLock.applyColumn(column);
+                    } catch (Throwable ignored) {
+                    }
+                    return result;
+                }
+            });
+        }
+
+        if (ringerClass != null) {
+            Method ringerExpanded = Reflect.findMethodExact(
+                    ringerClass, "updateExpandedH", boolean.class);
+            if (ringerExpanded != null) {
+                hook(ringerExpanded, new Hooker() {
+                    @Override
+                    public Object intercept(Chain chain) throws Throwable {
+                        Object result = chain.proceed();
+                        try {
+                            LockUi.setExpanded(Boolean.TRUE.equals(chain.getArg(0)));
+                        } catch (Throwable ignored) {
+                        }
+                        return result;
+                    }
+                });
+            }
+        }
+
+        // Hook the plugin's own touch dispatcher (declared in ExpandCollapseLinearLayout, the
+        // superclass of MiuiVolumeDialogView) instead of View.dispatchTouchEvent, which would
+        // affect every View in the SystemUI process.
+        Class<?> touchClass = viewClass.getSuperclass();
+        if (touchClass != null) {
+            Method interceptTouch = Reflect.findMethodExact(
+                    touchClass, "onInterceptTouchEvent", MotionEvent.class);
+            if (interceptTouch != null && interceptTouch.getDeclaringClass() == touchClass) {
+                hook(interceptTouch, new Hooker() {
+                    @Override
+                    public Object intercept(Chain chain) throws Throwable {
+                        Object result = chain.proceed();
+                        Object event = chain.getArg(0);
+                        if (event instanceof MotionEvent) {
+                            try {
+                                AppVolumeColumns.handleTouch((MotionEvent) event);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        return result;
+                    }
+                });
+            }
         }
     }
 
@@ -252,16 +368,16 @@ public final class MiuiVolumeHooks {
     }
 
     /** Shared logging entry for the other hook helpers. */
-    static void logInfo(String message) {
+    public static void logInfo(String message) {
         XposedModule module = sModule;
         if (module != null) module.log(Log.INFO, TAG, message);
     }
 
-    static void logWarning(String message) {
+    public static void logWarning(String message) {
         logWarning(message, null);
     }
 
-    static void logWarning(String message, Throwable t) {
+    public static void logWarning(String message, Throwable t) {
         XposedModule module = sModule;
         if (module == null) return;
         if (t == null) {
@@ -299,9 +415,10 @@ public final class MiuiVolumeHooks {
     }
 
     /**
-     * Adds the lock capsule as an extra row of the native ringer area, i.e. directly under the
-     * collapsed column and above the stock mute / do-not-disturb buttons. It is a real child of
-     * the panel, so it receives touches like any other native button.
+     * Adds the lock capsule as the first row of the stock vertical ringer button column
+     * (miui_ringer_btn_layout), above the stock mute / do-not-disturb capsules. The spacer after
+     * it mirrors the stock 10 dp gap so the collapsed wrap_content panel simply grows by one
+     * capsule. In the expanded state the capsule and its spacer are hidden again.
      */
     private static void installLockRow(View volumeView) {
         ViewGroup ringer = ringerModeLayout(volumeView);
@@ -309,60 +426,91 @@ public final class MiuiVolumeHooks {
             warn("MiuiRingerModeLayout not found; lock row skipped");
             return;
         }
-        View existing = ringer.findViewWithTag(LOCK_ROW_TAG);
-        if (existing instanceof ViewGroup) {
-            View child = ((ViewGroup) existing).getChildAt(0);
-            if (child instanceof LockCircle) {
-                LockUi.register((LockCircle) child);
-                return;
-            }
+        ViewGroup buttonLayout = buttonLayout(ringer);
+        if (buttonLayout == null) {
+            warn("miui_ringer_btn_layout not found; lock row skipped");
+            return;
         }
-        Context context = volumeView.getContext();
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-        row.setTag(LOCK_ROW_TAG);
-        int size = Ui.dp(context, 48f);
-        int height = Ui.dp(context, 48f);
-        int top = Ui.dp(context, 6f);
-        int bottom = Ui.dp(context, 2f);
-        ViewGroup.LayoutParams rowLp;
-        if (ringer instanceof LinearLayout) {
-            LinearLayout.LayoutParams linear = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, height);
-            linear.topMargin = top;
-            linear.bottomMargin = bottom;
-            rowLp = linear;
-        } else {
-            rowLp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
+        LockUi.setExpanded(isDialogExpanded(volumeView));
+        View existing = buttonLayout.findViewWithTag(LOCK_ROW_TAG);
+        if (existing instanceof LockCircle) {
+            View divider = buttonLayout.findViewWithTag(LOCK_DIVIDER_TAG);
+            LockUi.register((LockCircle) existing, divider);
+            return;
         }
 
+        Context context = buttonLayout.getContext();
         LockCircle lock = new LockCircle(context);
+        lock.setTag(LOCK_ROW_TAG);
         lock.setOnClickListener(v -> LockUi.toggleLock(v.getContext()));
-        row.addView(lock, new LinearLayout.LayoutParams(size, size));
 
-        ringer.addView(row, 0, rowLp);
-        LockUi.register(lock);
-        resizePanel(volumeView);
+        View divider = new View(context);
+        divider.setTag(LOCK_DIVIDER_TAG);
+        divider.setBackgroundColor(0x00000000);
+        divider.setClickable(false);
+        divider.setFocusable(false);
+        divider.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        ViewGroup.LayoutParams lockLp;
+        ViewGroup.LayoutParams dividerLp;
+        if (buttonLayout instanceof LinearLayout) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    Ui.dp(context, 58f), Ui.dp(context, 40f));
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            lockLp = lp;
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    1, Ui.dp(context, 10f));
+            dlp.gravity = Gravity.CENTER_HORIZONTAL;
+            dividerLp = dlp;
+        } else {
+            lockLp = new ViewGroup.LayoutParams(Ui.dp(context, 58f), Ui.dp(context, 40f));
+            dividerLp = new ViewGroup.LayoutParams(1, Ui.dp(context, 10f));
+        }
+
+        buttonLayout.addView(lock, 0, lockLp);
+        buttonLayout.addView(divider, 1, dividerLp);
+        LockUi.register(lock, divider);
+        logInfo("lock capsule installed in miui_ringer_btn_layout");
     }
 
-    /** Re-runs the native size calculation so the added row fits inside the panel. */
-    public static void resizePanel(View anchor) {
-        if (anchor == null) return;
-        View current = anchor;
-        for (int i = 0; i < 8 && current != null; i++) {
-            if (VIEW.equals(current.getClass().getName())) {
-                try {
-                    Method update = Reflect.findMethodExact(current.getClass(),
-                            "updateVolumePanelSize");
-                    if (update != null) update.invoke(current);
-                } catch (Throwable ignored) {
-                }
-                return;
-            }
-            Object parent = current.getParent();
-            current = parent instanceof View ? (View) parent : null;
+    private static ViewGroup buttonLayout(ViewGroup ringer) {
+        Context context = ringer.getContext();
+        int id = pluginId(context, "miui_ringer_btn_layout");
+        if (id != 0) {
+            View found = ringer.findViewById(id);
+            if (found instanceof ViewGroup) return (ViewGroup) found;
         }
+        // Fallback: the stock silence button include (ringer_layout) is a direct child of the
+        // vertical button column.
+        int ringerId = pluginId(context, "ringer_layout");
+        if (ringerId != 0) {
+            View ringerButton = ringer.findViewById(ringerId);
+            if (ringerButton != null) {
+                Object parent = ringerButton.getParent();
+                if (parent instanceof ViewGroup) return (ViewGroup) parent;
+            }
+        }
+        return null;
+    }
+
+    private static int pluginId(Context context, String name) {
+        try {
+            return context.getResources().getIdentifier(name, "id", PLUGIN_PACKAGE);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean isDialogExpanded(View volumeView) {
+        try {
+            Method method = Reflect.findMethodExact(volumeView.getClass(), "isExpanded");
+            if (method != null) {
+                Object value = method.invoke(volumeView);
+                if (value instanceof Boolean) return (Boolean) value;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static ViewGroup ringerModeLayout(View volumeView) {
@@ -380,7 +528,12 @@ public final class MiuiVolumeHooks {
             Object parent = ((View) field).getParent();
             if (parent instanceof ViewGroup) return (ViewGroup) parent;
         }
-        View found = volumeView.findViewById(0x7f0a02df);
-        return found instanceof ViewGroup ? (ViewGroup) found : null;
+        // Never hardcode a plugin resource id: look it up by name for this plugin build.
+        int id = pluginId(volumeView.getContext(), "miui_volume_ringer_layout");
+        if (id != 0) {
+            View found = volumeView.findViewById(id);
+            if (found instanceof ViewGroup) return (ViewGroup) found;
+        }
+        return null;
     }
 }

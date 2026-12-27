@@ -2,29 +2,26 @@ package com.hyperos.volumecontrol.xposed;
 
 import android.media.AudioManager;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.SeekBar;
 
 import com.hyperos.volumecontrol.shared.VolumeState;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
-import java.util.Collections;
 import java.util.Map;
-import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
  * Keeps the native MIUI media column from being dragged while the module lock is active.
  *
  * <p>The system's own slider is not an {@code AudioManager} caller, so the audio hook alone can
- * stop the value from changing but cannot stop the slider from moving. This class adds a
- * transparent touch shield over the media column and disables its seekbar until the user unlocks
- * the volume.</p>
+ * stop the value from changing but cannot stop the slider from moving. This class disables the
+ * native seekbar, dims it and installs a consuming touch listener until the user unlocks the
+ * volume. It never adds a child view to the column: the column root is a wrap_content
+ * FrameLayout, and a MATCH_PARENT overlay would stretch the whole volume panel to screen height.</p>
  */
 public final class NativeVolumeLock {
-    private static final Set<View> SHIELDS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Map<View, Boolean> PREVIOUS_ENABLED = new WeakHashMap<>();
+    private static final View.OnTouchListener BLOCK_TOUCH = (v, event) -> true;
     private static volatile WeakReference<Object> sController;
 
     private NativeVolumeLock() {
@@ -62,72 +59,38 @@ public final class NativeVolumeLock {
             VolumeState state = StateClient.get();
             boolean locked = state.enabled && state.locked;
             Object slider = Reflect.getField(column, "slider");
-            Object columnView = Reflect.getField(column, "view");
-            if (slider instanceof View) {
-                if (locked) {
-                    synchronized (PREVIOUS_ENABLED) {
-                        if (!PREVIOUS_ENABLED.containsKey(slider)) {
-                            PREVIOUS_ENABLED.put((View) slider, ((View) slider).isEnabled());
-                        }
+            if (!(slider instanceof View)) return;
+            View view = (View) slider;
+            View progressBg = asView(Reflect.getField(column, "progressViewBg"));
+            View progress = asView(Reflect.getField(column, "progressView"));
+            if (locked) {
+                synchronized (PREVIOUS_ENABLED) {
+                    if (!PREVIOUS_ENABLED.containsKey(view)) {
+                        PREVIOUS_ENABLED.put(view, view.isEnabled());
                     }
-                    ((View) slider).setEnabled(false);
-                    ((View) slider).setAlpha(0.45f);
-                } else {
-                    synchronized (PREVIOUS_ENABLED) {
-                        Boolean previous = PREVIOUS_ENABLED.remove(slider);
-                        if (previous != null) ((View) slider).setEnabled(previous);
-                    }
-                    ((View) slider).setAlpha(1f);
                 }
+                view.setEnabled(false);
+                view.setAlpha(0.45f);
+                if (progressBg != null) progressBg.setAlpha(0.45f);
+                if (progress != null) progress.setAlpha(0.45f);
+                view.setOnTouchListener(BLOCK_TOUCH);
+            } else {
+                Boolean previous;
+                synchronized (PREVIOUS_ENABLED) {
+                    previous = PREVIOUS_ENABLED.remove(view);
+                }
+                view.setOnTouchListener(null);
+                view.setEnabled(previous == null || previous);
+                view.setAlpha(1f);
+                if (progressBg != null) progressBg.setAlpha(1f);
+                if (progress != null) progress.setAlpha(1f);
             }
-            ViewGroup parent = null;
-            if (columnView instanceof ViewGroup) {
-                parent = (ViewGroup) columnView;
-            } else if (columnView instanceof View) {
-                Object p = ((View) columnView).getParent();
-                if (p instanceof ViewGroup) parent = (ViewGroup) p;
-            }
-            if (parent != null) setShield(parent, locked);
         } catch (Throwable ignored) {
         }
     }
 
-    private static void setShield(ViewGroup parent, boolean locked) {
-        View shield = null;
-        synchronized (SHIELDS) {
-            for (View candidate : SHIELDS) {
-                if (candidate.getParent() == parent) {
-                    shield = candidate;
-                    break;
-                }
-            }
-        }
-        if (locked) {
-            if (shield != null) {
-                shield.setVisibility(View.VISIBLE);
-                shield.bringToFront();
-                return;
-            }
-            View view = new View(parent.getContext());
-            view.setBackgroundColor(0x00000000);
-            view.setClickable(true);
-            view.setFocusable(false);
-            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            view.setOnTouchListener((v, event) -> true);
-            parent.addView(view, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            view.bringToFront();
-            synchronized (SHIELDS) {
-                SHIELDS.add(view);
-            }
-        } else {
-            if (shield != null) {
-                parent.removeView(shield);
-                synchronized (SHIELDS) {
-                    SHIELDS.remove(shield);
-                }
-            }
-        }
+    private static View asView(Object value) {
+        return value instanceof View ? (View) value : null;
     }
 
     static boolean isMediaColumn(Object column) {

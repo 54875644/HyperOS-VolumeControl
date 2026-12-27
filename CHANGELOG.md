@@ -2,6 +2,32 @@
 
 本项目的版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v1.1.5 — 2026-12-27
+
+### 修复
+
+- 修复锁定后折叠小面板被撑成屏幕高的长条：删除向 `VolumeColumn` 根视图添加 `MATCH_PARENT` 透明盾牌的做法，改为禁用原生媒体 `SeekBar`、置灰并挂接消费触摸的监听器。
+- 修复锁钮样式与原生不一致：重做为与静音 / 免打扰按钮相同的 58×40dp、圆角 20dp 白色横胶囊，图标 28dp，使用插件原生锁图标；不再使用 48dp 圆形按钮。
+- 修复锁钮位置错误与重叠：不再把整行插到 `MiuiRingerModeLayout` 根，而是把胶囊和 10dp 间隔插入原生纵向 `miui_ringer_btn_layout` 首位（静音按钮之前），折叠面板随内容自然增高。
+- 修复点击锁钮无反应：插件 `PluginContextWrapper.getApplicationContext()` 返回 `null`，统一改用 `Ui.safeApp()` 获取 `AudioManager` 与 `Context`，点击可正确写入锁定状态并弹出提示。
+- 修复展开面板仍显示锁钮：Hook `VolumePanelViewController.updateExpandedH` 与 `MiuiRingerModeLayout.updateExpandedH(boolean)`，展开时锁钮和间隔一并隐藏，收起后按总开关恢复。
+- 修复第一页没有应用音量列：
+  - 用插件控制器自己的 ClassLoader 加载 `VolumeColumn`（不再用 boot ClassLoader，后者为 `null`）；
+  - `initColumn(...)` 按 `important=true`、`needShowDialog=true`、`expanded=false` 传入，完成 inflate 后再 `setExpanded(true)`、`setSliderResource(true)`、`setSize(true, true)`；
+  - 应用图标设置后清除原生着色并在颜色过渡结束后再次清除，避免应用图标变成单色剪影；
+  - 新增 Hook `VolumePanelViewController.updateColumnH(VolumeColumn)`，原生每次重排列尺寸后重新应用 48dp 收窄或第二页隐藏。
+- 修复五个收窄列内部滑块仍为 58dp 导致互相叠压：列根与内部 `slider` / `progressViewBg` / `progressView` 统一为 48×172dp，行内边距 3dp（5×(48+6)=270dp ≤ 原生 274dp 内容宽）。
+- 修复原生列宽度无法还原：`updateColumnH` 只重设内边距与滑块尺寸、不改列根 `LayoutParams`，现在额外保存每个原生列根的原始宽高并在还原时写回；第二页只隐藏原本可见的原生列，回到第一页 / 收起时只恢复这些列，不再强制把原生 GONE 的流显示出来。
+- 收起前先同步移除追加列并还原原生列，避免原生收起重挂载子 View 时把应用列短暂闪现在小面板中。
+
+### 变更
+
+- 新增左右滑动翻页：在插件 `ExpandCollapseLinearLayout.onInterceptTouchEvent` 上判定横向手势（位移 >48dp 且横向分量为主），不干扰纵向滑块拖动；底部圆点与页码条点按仍可切换，页码条缩至 12dp 高并贴底，不再遮挡图标。
+- 分页时把列容器固定为原生 274dp 内容宽，第二页应用列同样居中显示。
+- 分应用音量继续调用系统 `AudioManager` 原生应用级接口 `getPlayerVolume(String)` / `setPlayerVolume(AudioPlaybackConfiguration, float)`；启动时尝试隐藏 API 豁免并记录接口解析日志，缺少接口时回退到保存值。
+- 清理硬编码插件资源 ID，全部改为按资源名查找。
+- 版本号更新为 1.1.5（versionCode 6）。
+
 ## v1.1.4 — 2026-12-27
 
 ### 修复

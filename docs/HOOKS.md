@@ -5,8 +5,10 @@
 - `com.android.systemui.miui.volume.MiuiVolumeDialogView`
 - `com.android.systemui.miui.volume.VolumePanelViewController`
 - `com.android.systemui.miui.volume.VolumeColumn`
+- `com.android.systemui.miui.volume.MiuiRingerModeLayout`
+- `com.android.systemui.miui.volume.widget.ExpandCollapseLinearLayout`
 
-所有 Hook 均使用 LSPosed API 102，异常模式为 `PROTECTIVE`。找不到类或方法时只记录警告，不影响宿主。
+所有 Hook 均使用 LSPosed API 102，异常模式为 `PROTECTIVE`。找不到类或方法时只记录警告，不影响宿主。`MiuiVolumeHooks.install` 启动时会尝试通过 `VMRuntime.setHiddenApiExemptions("L")` 解除进程隐藏 API 限制（失败仅记日志），以便反射 HyperOS `AudioManager` 的 `getPlayerVolume` / `setPlayerVolume` 应用级隐藏接口。
 
 ## 作用域与入口
 
@@ -42,26 +44,28 @@
 ### 2. 原生展开面板 → 增量追加应用音量列
 
 - 三点按钮完全不拦截：点击后仍走原生 `VolumePanelViewController.onExpandClicked()`，系统自己显示展开面板、播放原生展开动画、决定窗口尺寸。
-- Hook `VolumePanelViewController.updateExpandedH(boolean, boolean, boolean)`：原方法执行后（此时原生列已挂好）再追加我们的列；收起时（第一个参数为 false）撤销全部追加、恢复原生布局。
-- Hook `VolumePanelViewController.updateVolumeColumnH(VolumeColumn)`：原生重排某列后同步我们的列样式，防止被原生改回。
-- 应用音量列通过反射创建原生 `VolumeColumn`：无参构造 + `initColumn(Context, ViewGroup, int stream, boolean important, boolean needShowDialog, boolean expanded)`，因此外观、滑块材质、进度条与原生列完全一致；图标替换为应用图标，滑块最大值 1000，拖动直接调用 `AudioManager.setPlayerVolume`。
-- 第一页：原生四列 + 媒体列之后的应用列 = 五列。五列等比收窄为 48dp 宽、6dp 间距（5×48 + 5×6 = 270dp，仍在原生 274dp 内容宽内）；收窄记录在 `SAVED_LAYOUT` 中，收起或关闭功能时逐项还原。
-- 第二页及之后：隐藏原生列，按每页 5 个应用重建应用列；面板底部叠加一条原生风格的页码条（半透明胶囊 + 圆点），左右轻扫或点按翻页。页码条是追加的独立 View，不改变原生列容器层级。
-- 播放列表来自 `AudioManager.getActivePlaybackConfigurations()` + `registerAudioPlaybackCallback`（160ms 防抖）；前台任务不在播放时，把第一个活跃播放应用放在媒体之后，保证第一页仍为五列。
+- Hook `VolumePanelViewController.updateExpandedH(boolean, boolean, boolean)`：原方法执行后读取 `mExpanded`，通知锁钮显隐并追加 / 撤销应用音量列；收起时撤销全部追加、恢复原生布局。
+- Hook `VolumePanelViewController.updateColumnH(VolumeColumn)`：原生每次重排列尺寸与可见性后（`setSize` 会把原生列改回 58dp），对 `stream == STREAM_MUSIC` 的列应用媒体锁定，并重新收窄第一页原生列或隐藏第二页原生列。保留 `updateVolumeColumnH(VolumeColumn)` 作为音量变化时的补充同步。
+- 应用音量列通过反射创建原生 `VolumeColumn`：用控制器自己的 ClassLoader 加载类，无参构造 + `initColumn(Context, ViewGroup, int stream, boolean important, boolean needShowDialog, boolean expanded)`，参数为 `true, true, false`；inflate 完成后依次 `setExpanded(true)`、`setSliderResource(true)`、`setSliderTintColorList(true)`、`setSize(true, true)`，因此外观、滑块材质、进度条与原生列一致。图标替换为应用图标后清除原生着色（并延迟到原生颜色过渡结束后再次清除），滑块最大值 1000，拖动直接调用 `AudioManager.setPlayerVolume`。
+- 第一页：原生列 + 媒体列之后的应用列 = 五列（本机四列时）。列根、滑块、进度条背景与进度条统一收窄为 48×172dp，列左右各 3dp 边距（5×48 + 5×6 = 270dp，不超过原生 274dp 内容宽）；没有应用播放时显示原生四列且无圆点。原生 `updateColumnH` 不会改列根 `LayoutParams`，所以收窄前会保存列根原始宽高，还原时写回后再调用一次原生 `updateColumnH` 恢复内边距与滑块尺寸。
+- 第二页及之后：只隐藏原本可见的原生列，每页最多 5 个应用列，同样重建为 48dp 原生列；内容宽通过列容器 `LayoutParams` 固定为 `miui_volume_content_width_expanded_4stream`（274dp），翻页后列保持居中。收起前先同步移除追加列、移除页码条并还原原生列，再让原生执行收起重挂载。
+- 面板底部在 `volume_dialog_content` 帧布局中叠加一条 12dp 高、贴底的半透明胶囊圆点页码条（每个圆点可点，整条可点翻到下一页），不遮挡原生图标（图标底边距 14dp）。
+- 左右轻滑翻页：Hook 插件 `widget.ExpandCollapseLinearLayout.onInterceptTouchEvent(MotionEvent)`，按下 / 移动 / 抬起超过 48dp 且横向分量占优时翻页；未消费事件，不影响原生纵向滑块拖动。
+- 播放列表来自 `AudioManager.getActivePlaybackConfigurations()` + `registerAudioPlaybackCallback`（160ms 防抖）；面板每次展开都会重新加载一次。
 
-### 3. 锁定圆钮
+### 3. 媒体音量锁定胶囊
 
-- 在原生 `MiuiRingerModeLayout` 内部、静音 / 免打扰行之前追加一行：一行只放一枚 48dp 白色圆形按钮 `LockCircle`，尺寸与静音、免打扰圆钮一致并同样居中；图标取插件原生 `ic_device_lock_off` / `ic_device_lock_on`，锁定时图标转为蓝色。
-- 因为它是原生面板内的真实子 View，点击区域、窗口触摸分发与系统按钮一致，不再出现“点了没反应”。
-- 点击通过 `StateClient.setLockedAsync` 写入模块配置；`LockUi` 监听配置变化刷新文案与图标。
-- 追加后调用原生 `MiuiVolumeDialogView.updateVolumePanelSize()` 让系统按新内容高度重新计算面板与玻璃背景；**不再** Hook `updateExpandBgSize`、不再手工加高 `mExpandBgView`（v1.1.2 右侧音量条背景被拉长即由此产生）。
-- 关闭“启用音量面板增强”时胶囊 GONE，面板回到原生高度。
+- 在原生 `MiuiRingerModeLayout` 内的纵向按钮列 `miui_ringer_btn_layout` 顶部插入一枚白色横胶囊 `LockCircle`（58×40dp、圆角 20dp，与原生静音 / 免打扰按钮同形），其后跟 1px×10dp 透明间隔；图标取插件原生 `ic_device_lock_off` / `ic_device_lock_on`，未锁为深色、锁定时转为蓝色（`#FF3482FF`）。
+- 锁钮是原生面板内的真实子 View，点击由原生窗口分发生效；点击通过 `StateClient.setLockedAsync` 写入模块配置并弹出提示（锁定百分比 / 已解锁），`LockUi` 监听配置变化刷新所有锁钮。
+- 三点展开后 `LockUi.setExpanded(true)` 把锁钮和间隔一并置为 `GONE`（Hook `VolumePanelViewController.updateExpandedH` 与 `MiuiRingerModeLayout.updateExpandedH(boolean)`），收起后按总开关恢复；不手工修改原生背景尺寸，折叠 `wrap_content` 面板随内容自然增高。
+- 关闭“启用音量面板增强”时锁钮与间隔 `GONE`，面板回到原生高度。
+- 资源 id 全部按资源名通过插件包名查找，不硬编码 id；插件 `getApplicationContext()` 为 `null` 时使用 `Ui.safeApp()` 兜底。
 
 ### 4. 禁止原生媒体滑块拖动
 
-- Hook `VolumePanelViewController.showH(int)`：记录当前控制器；
-- Hook `VolumePanelViewController.updateVolumeColumnH(VolumeColumn)`：对 `stream == STREAM_MUSIC` 的列调用 `NativeVolumeLock.applyColumn`；
-- 锁定时为媒体列添加透明触摸遮罩，同时禁用对应的 `SeekBar`；解锁时移除遮罩并恢复；
+- Hook `VolumePanelViewController.showH(int)`：记录当前控制器并刷新锁钮 / 应用列状态；
+- `NativeVolumeLock.applyColumn` 在锁定时把原生媒体列的 `slider`（`SeekBar`）设为禁用、透明度 0.45，并挂接消费全部触摸事件的监听器；解锁时恢复原 enabled 状态、透明度与监听器（不再添加透明遮罩子 View，避免 `MATCH_PARENT` 子 View 把折叠面板撑高）；
+- `updateColumnH` / `updateVolumeColumnH` 之后都会重新应用锁定状态；
 - 原生控制器、音量列和滑块都通过反射读取 public 字段，不修改插件资源。
 
 ### 5. 阻止 UI 写入媒体音量
