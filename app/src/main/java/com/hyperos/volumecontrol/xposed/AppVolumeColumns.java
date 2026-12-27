@@ -62,6 +62,7 @@ public final class AppVolumeColumns {
     };
 
     private static volatile Object sController;
+    private static volatile Object sLastMediaColumn;
     private static volatile Context sContext;
     private static volatile AudioManager sAudio;
     private static volatile boolean sCallbackRegistered;
@@ -200,13 +201,13 @@ public final class AppVolumeColumns {
                 sTouchActive = true;
                 sTouchSwiped = false;
                 sPendingDelta = 0;
-                sTouchDownX = event.getX();
-                sTouchDownY = event.getY();
+                sTouchDownX = event.getRawX();
+                sTouchDownY = event.getRawY();
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (!sTouchActive) break;
-                float dx = event.getX() - sTouchDownX;
-                float dy = event.getY() - sTouchDownY;
+                float dx = event.getRawX() - sTouchDownX;
+                float dy = event.getRawY() - sTouchDownY;
                 float threshold = dp(context(), 42f);
                 if (Math.abs(dx) >= threshold && Math.abs(dx) > Math.abs(dy) * 1.4f) {
                     // Only remember the direction here. Committing on ACTION_UP keeps the page
@@ -344,6 +345,7 @@ public final class AppVolumeColumns {
                 }
             }
         }
+        sLastMediaColumn = mediaColumn;
         View mediaView = mediaColumn == null ? null : columnView(mediaColumn);
         View mediaHost = mediaView == null ? null : hostIn(container, mediaView);
         log("expand: native=" + nativeColumns.size() + " media=" + (mediaView != null)
@@ -383,6 +385,74 @@ public final class AppVolumeColumns {
         }
 
         updateStrip(container, context, pages);
+        settleLayout(container);
+    }
+
+    /**
+     * Adding a child to the fixed-width column strip normally requests a layout, but during the
+     * panel's own transitions that request can be dropped. A hardware volume key later runs the
+     * native updateColumnH(), which is why the overlap disappeared only after pressing a key.
+     * Ask for a layout explicitly, again on the next frame, and log the geometry if the app and
+     * ringer columns still share a left edge.
+     */
+    private static void settleLayout(ViewGroup container) {
+        if (container == null) return;
+        container.requestLayout();
+        android.view.ViewParent parent = container.getParent();
+        if (parent instanceof View) ((View) parent).requestLayout();
+        MAIN.post(() -> {
+            container.requestLayout();
+            container.invalidate();
+        });
+        MAIN.postDelayed(() -> logGeometry(container), 48L);
+    }
+
+    private static void logGeometry(ViewGroup container) {
+        Object controller = sController;
+        if (controller == null) return;
+        View ringer = null;
+        List<?> columns = controllerColumns(controller);
+        if (columns != null) {
+            for (Object column : columns) {
+                Object stream = invokeNoArg(column, "getStream");
+                if (stream instanceof Integer && (Integer) stream == AudioManager.STREAM_RING) {
+                    ringer = columnView(column);
+                    break;
+                }
+            }
+        }
+        if (ringer == null) return;
+        synchronized (OWN_VIEWS) {
+            for (View child : new ArrayList<>(OWN_VIEWS)) {
+                if (child.getParent() != container || child.getWidth() <= 0) continue;
+                if (child.getLeft() == ringer.getLeft()) {
+                    log("geometry overlap app=" + child.getLeft() + ".." + child.getRight()
+                            + " ringer=" + ringer.getLeft() + ".." + ringer.getRight()
+                            + " appW=" + child.getWidth()
+                            + " ringerW=" + ringer.getWidth()
+                            + " children=" + container.getChildCount());
+                    forceNativeColumnUpdate();
+                }
+            }
+        }
+    }
+
+    /** Runs the same native pass a hardware volume key would, then lets our hook restyle. */
+    private static void forceNativeColumnUpdate() {
+        Object column = sLastMediaColumn;
+        Object controller = sController;
+        Class<?> columnClass = sColumnClass;
+        if (column == null || controller == null || columnClass == null) return;
+        try {
+            Method update = Reflect.findMethodExact(controller.getClass(), "updateColumnH",
+                    columnClass);
+            if (update == null) return;
+            update.setAccessible(true);
+            update.invoke(controller, column);
+            log("geometry fallback: native updateColumnH reflow");
+        } catch (Throwable t) {
+            warn("geometry fallback updateColumnH failed", t);
+        }
     }
 
     /** Restores the stock panel to its untouched state. */

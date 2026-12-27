@@ -357,6 +357,33 @@ public final class MiuiVolumeHooks {
                 });
             }
         }
+
+        // A swipe that starts on a slider is dispatched to MiuiVolumeSeekBar first. The panel
+        // container may never see the MOVE/UP pair once the seekbar owns the gesture, which is
+        // why tapping the page dots worked but swiping did not. Feed the same gesture tracker
+        // from the seekbar's own dispatcher as well; it only records dx/dy and commits on UP.
+        Class<?> seekBarClass = Reflect.loadClass(viewClass.getClassLoader(),
+                "com.android.systemui.miui.volume.MiuiVolumeSeekBar");
+        Method seekTouch = Reflect.findMethodExact(seekBarClass, "dispatchTouchEvent",
+                MotionEvent.class);
+        if (seekTouch != null && seekBarClass != null
+                && seekTouch.getDeclaringClass() == seekBarClass) {
+            hook(seekTouch, new Hooker() {
+                @Override
+                public Object intercept(Chain chain) throws Throwable {
+                    Object event = chain.getArg(0);
+                    if (event instanceof MotionEvent) {
+                        try {
+                            AppVolumeColumns.handleTouch((MotionEvent) event);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    return chain.proceed();
+                }
+            });
+        } else {
+            logWarning("MiuiVolumeSeekBar.dispatchTouchEvent not found; slider swipe stays native");
+        }
     }
 
     private static void hook(Method method, Hooker hooker) {

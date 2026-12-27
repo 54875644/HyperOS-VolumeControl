@@ -2,6 +2,17 @@
 
 本项目的版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v1.1.9 — 2026-12-27
+
+### 修复
+
+- 修复应用音量列与铃声列一直重叠到按音量键才分开：固定宽度的列容器在面板过渡期间可能丢掉 `requestLayout()`，应用列插入后没有重新排版，两根列停在同一个 x。现在插入后显式请求 `container` 与父容器的布局，并在下一帧再请求一次；48ms 后如果检测到两列 `getLeft()` 仍然相同，直接调用原生 `updateColumnH()` 做一次与音量键等价的重新排版，再让模块重新收窄。
+- 修复从滑块上开始横滑无法翻到第二页、只能点底部圆点：滑块会先拿到 `MiuiVolumeSeekBar.dispatchTouchEvent`，面板容器的 `onInterceptTouchEvent` 可能收不到后续 MOVE/UP。现在同时从 `MiuiVolumeSeekBar.dispatchTouchEvent` 喂给翻页手势识别；判定改用屏幕坐标，两条触摸路径不会互相覆盖起点。
+
+### 变更
+
+- 版本号更新为 1.1.9（versionCode 10）。
+
 ## v1.1.8 — 2026-12-27
 
 ### 修复
