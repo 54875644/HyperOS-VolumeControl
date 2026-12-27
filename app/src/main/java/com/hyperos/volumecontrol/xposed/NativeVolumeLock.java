@@ -58,10 +58,7 @@ public final class NativeVolumeLock {
     public static void applyColumn(Object column) {
         if (column == null) return;
         try {
-            Object stream = invokeNoArg(column, "getStream");
-            if (!(stream instanceof Integer) || (Integer) stream != AudioManager.STREAM_MUSIC) {
-                return;
-            }
+            if (!isMediaColumn(column)) return;
             VolumeState state = StateClient.get();
             boolean locked = state.enabled && state.locked;
             Object slider = Reflect.getField(column, "slider");
@@ -131,6 +128,14 @@ public final class NativeVolumeLock {
                 }
             }
         }
+    }
+
+    static boolean isMediaColumn(Object column) {
+        Object stream = invokeNoArg(column, "getStream");
+        if (!(stream instanceof Integer)) stream = Reflect.getField(column, "mStream");
+        if (!(stream instanceof Integer)) stream = Reflect.getField(column, "stream");
+        if (!(stream instanceof Integer)) stream = Reflect.getField(column, "mStreamType");
+        return stream instanceof Integer && (Integer) stream == AudioManager.STREAM_MUSIC;
     }
 
     private static Object invokeNoArg(Object target, String name) {

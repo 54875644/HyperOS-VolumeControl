@@ -2,6 +2,22 @@
 
 本项目的版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v1.1.3 — 2026-12-27
+
+### 修复
+
+- 修复锁定后右侧音量条背景被拉长：删除 `MiuiVolumeDialogMotion.updateExpandBgSize` Hook，不再手工加高 `mExpandBgView`，改由原生 `updateVolumePanelSize()` 按内容高度重算。
+- 修复锁定按钮点击无效：按钮改为 `MiuiRingerModeLayout` 内部的原生胶囊，触摸分发与系统按钮一致。
+- 修复锁定按钮样式不统一：改为与静音 / 免打扰同款的白色胶囊，图标使用插件原生 `ic_device_lock_off` / `ic_device_lock_on`。
+- 修复第一页没有应用音量列：恢复“顶部任务不在播放时取第一个活跃播放应用”的兜底。
+
+### 变更
+
+- 彻底移除替换式面板（`VolumePanelHost`、`VolumeBarPanelView`、`MiuixVerticalSlider`、`GlyphView`、`LockToggleView`），三点按钮重新交回系统原生展开面板。
+- 展开面板改为增量注入：媒体音量列之后追加一列应用音量，第一页由四列变五列，各列等比收窄到 48dp、间距 6dp。
+- 其余播放应用排到第二页及之后，底部新增原生风格页码条，支持轻扫与点按翻页。
+- 版本号更新为 1.1.3（versionCode 4）。
+
 ## v1.1.2 — 2026-12-27
 
 ### 修复

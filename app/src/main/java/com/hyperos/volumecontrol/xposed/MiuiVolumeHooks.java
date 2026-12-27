@@ -1,17 +1,12 @@
 package com.hyperos.volumecontrol.xposed;
 
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
-import com.hyperos.volumecontrol.shared.VolumeState;
-import com.hyperos.volumecontrol.xposed.ui.LockToggleView;
+import com.hyperos.volumecontrol.xposed.ui.LockPill;
 import com.hyperos.volumecontrol.xposed.ui.LockUi;
 import com.hyperos.volumecontrol.xposed.ui.Ui;
 
@@ -24,9 +19,9 @@ import io.github.libxposed.api.XposedInterface.Hooker;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * Hooks the real HyperOS volume panel, which is loaded as {@code miui.systemui.plugin} inside
- * SystemUI. The classes are not part of the SystemUI APK's main classloader, so they have to be
- * found through the plugin injector or by watching ClassLoader calls.
+ * Hooks the real HyperOS volume panel, which lives in {@code miui.systemui.plugin} inside
+ * SystemUI. The panel is only ever extended: the stock columns, sizes, expand animation and
+ * window stay in charge.
  */
 public final class MiuiVolumeHooks {
     private static final String TAG = "VolumeControl/MIUI";
@@ -34,12 +29,12 @@ public final class MiuiVolumeHooks {
     private static final String CONTROLLER =
             "com.android.systemui.miui.volume.VolumePanelViewController";
     private static final String COLUMN = "com.android.systemui.miui.volume.VolumeColumn";
-    private static final String MOTION = "com.android.systemui.miui.volume.MiuiVolumeDialogMotion";
     private static final String PLUGIN_INJECTOR = "com.miui.systemui.plugin.PluginInstanceInjector";
     private static final String PLUGIN_PACKAGE = "miui.systemui.plugin";
     private static final int MAX_DISCOVERY_ATTEMPTS = 120;
 
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final android.os.Handler MAIN =
+            new android.os.Handler(android.os.Looper.getMainLooper());
     private static final Object LOCK = new Object();
     private static final Object LOCK_ROW_TAG = new Object();
 
@@ -110,7 +105,6 @@ public final class MiuiVolumeHooks {
         if (systemUiLoader == null) return null;
         try {
             Class<?> injector = Class.forName(PLUGIN_INJECTOR, false, systemUiLoader);
-            // The map is normally a private static field; read it reflectively.
             java.lang.reflect.Field f = Reflect.findField(injector, "sClassLoaders");
             if (f == null) return null;
             Object value = f.get(null);
@@ -149,13 +143,7 @@ public final class MiuiVolumeHooks {
                 Class<?> viewClass = Class.forName(VIEW, false, pluginLoader);
                 Class<?> controllerClass = Class.forName(CONTROLLER, false, pluginLoader);
                 Class<?> columnClass = Class.forName(COLUMN, false, pluginLoader);
-                Class<?> motionClass = null;
-                try {
-                    motionClass = Class.forName(MOTION, false, pluginLoader);
-                } catch (Throwable ignored) {
-                    warn("MiuiVolumeDialogMotion not found; panel background may not grow");
-                }
-                injectHooks(viewClass, controllerClass, columnClass, motionClass);
+                injectHooks(viewClass, controllerClass, columnClass);
                 sHooked = true;
                 if (sModule != null) {
                     sModule.log(Log.INFO, TAG, "MIUI volume plugin hooks installed: " + pluginLoader);
@@ -169,10 +157,10 @@ public final class MiuiVolumeHooks {
     }
 
     private static void injectHooks(Class<?> viewClass, Class<?> controllerClass,
-                                    Class<?> columnClass, Class<?> motionClass) {
+                                    Class<?> columnClass) {
         Method showView = Reflect.findMethodExact(viewClass, "showH", Runnable.class);
         if (showView != null) {
-            hook(viewClass, showView, new Hooker() {
+            hook(showView, new Hooker() {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
                     Object result = chain.proceed();
@@ -188,7 +176,7 @@ public final class MiuiVolumeHooks {
         Method notifyAccessibility = Reflect.findMethodExact(
                 viewClass, "notifyAccessibilityChanged", boolean.class);
         if (notifyAccessibility != null) {
-            hook(viewClass, notifyAccessibility, new Hooker() {
+            hook(notifyAccessibility, new Hooker() {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
                     Object result = chain.proceed();
@@ -199,77 +187,52 @@ public final class MiuiVolumeHooks {
             });
         }
 
-        Method expand = Reflect.findMethodExact(controllerClass, "onExpandClicked");
-        if (expand != null) {
-            hook(controllerClass, expand, new Hooker() {
-                @Override
-                public Object intercept(Chain chain) throws Throwable {
-                    Object controller = chain.getThisObject();
-                    try {
-                        VolumeState state = StateClient.get();
-                        Context context = contextOf(controller);
-                        if (context != null) {
-                            VolumeState fresh = StateClient.fetchNow(context);
-                            if (fresh != null) state = fresh;
-                        }
-                        if (state.enabled && isNormalVolumePanel(controller)) {
-                            if (context != null) {
-                                VolumePanelHost.show(context, windowTypeOf(controller));
-                                invokeInt(controller, "dismissH", 1);
-                                return null;
-                            }
-                        }
-                    } catch (Throwable t) {
-                        warn("Unable to open replacement panel, falling back to stock", t);
-                    }
-                    return chain.proceed();
-                }
-            });
-        } else {
-            warn("VolumePanelViewController.onExpandClicked() not found");
-        }
-
+        // The stock three-dot button keeps its own behaviour: it opens the native expanded
+        // panel. We only add our extra column afterwards.
         Method showController = Reflect.findMethodExact(controllerClass, "showH", int.class);
         if (showController != null) {
-            hook(controllerClass, showController, new Hooker() {
+            hook(showController, new Hooker() {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
                     Object result = chain.proceed();
-                    NativeVolumeLock.setController(chain.getThisObject());
+                    Object controller = chain.getThisObject();
+                    NativeVolumeLock.setController(controller);
                     LockUi.refreshAll();
+                    AppVolumeColumns.onPanelShown(controller);
                     return result;
                 }
             });
+        } else {
+            warn("VolumePanelViewController.showH(int) not found");
         }
 
-        if (motionClass != null) {
-            Method updateBg = Reflect.findMethodExact(motionClass, "updateExpandBgSize");
-            if (updateBg != null) {
-                hook(motionClass, updateBg, new Hooker() {
-                    @Override
-                    public Object intercept(Chain chain) throws Throwable {
-                        Object result = chain.proceed();
-                        try {
-                            adjustExpandBackground(chain.getThisObject());
-                        } catch (Throwable ignored) {
-                        }
-                        return result;
-                    }
-                });
-            } else {
-                warn("MiuiVolumeDialogMotion.updateExpandBgSize not found");
-            }
+        Method expanded = Reflect.findMethodExact(controllerClass, "updateExpandedH",
+                boolean.class, boolean.class, boolean.class);
+        if (expanded != null) {
+            hook(expanded, new Hooker() {
+                @Override
+                public Object intercept(Chain chain) throws Throwable {
+                    Object result = chain.proceed();
+                    Object controller = chain.getThisObject();
+                    AppVolumeColumns.onExpandedChanged(controller);
+                    return result;
+                }
+            });
+        } else {
+            warn("VolumePanelViewController.updateExpandedH not found");
         }
 
         Method updateColumn = Reflect.findMethodExact(
                 controllerClass, "updateVolumeColumnH", columnClass);
         if (updateColumn != null) {
-            hook(controllerClass, updateColumn, new Hooker() {
+            hook(updateColumn, new Hooker() {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
                     Object result = chain.proceed();
+                    Object column = chain.getArg(0);
                     try {
-                        NativeVolumeLock.applyColumn(chain.getArg(0));
+                        NativeVolumeLock.applyColumn(column);
+                        AppVolumeColumns.onColumnUpdated(column);
                     } catch (Throwable ignored) {
                     }
                     return result;
@@ -278,30 +241,37 @@ public final class MiuiVolumeHooks {
         }
     }
 
-    private static void hook(Class<?> cls, Method method, Hooker hooker) {
+    private static void hook(Method method, Hooker hooker) {
         XposedModule module = sModule;
         if (module == null) return;
         try {
             module.hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(hooker);
         } catch (Throwable t) {
-            warn("Hook failed: " + cls.getName() + "." + method.getName(), t);
+            warn("Hook failed: " + method.getName(), t);
+        }
+    }
+
+    /** Shared logging entry for the other hook helpers. */
+    static void logWarning(String message) {
+        logWarning(message, null);
+    }
+
+    static void logWarning(String message, Throwable t) {
+        XposedModule module = sModule;
+        if (module == null) return;
+        if (t == null) {
+            module.log(Log.WARN, TAG, message);
+        } else {
+            module.log(Log.WARN, TAG, message, t);
         }
     }
 
     private static void warn(String message) {
-        XposedModule module = sModule;
-        if (module != null) module.log(Log.WARN, TAG, message);
+        logWarning(message);
     }
 
     private static void warn(String message, Throwable t) {
-        XposedModule module = sModule;
-        if (module != null) module.log(Log.WARN, TAG, message, t);
-    }
-
-    private static boolean isNormalVolumePanel(Object controller) {
-        Object view = Reflect.getField(controller, "mVolumeView");
-        if (view == null) return true;
-        return isNormalVolumePanelView(view);
+        logWarning(message, t);
     }
 
     private static boolean isNormalVolumePanelView(Object view) {
@@ -311,119 +281,67 @@ public final class MiuiVolumeHooks {
         return !Boolean.FALSE.equals(needDialog);
     }
 
-    private static Context contextOf(Object controller) {
-        Object context = Reflect.getField(controller, "mContext");
-        if (context instanceof Context) return (Context) context;
-        context = Reflect.getField(controller, "mSystemUIContext");
-        if (context instanceof Context) return (Context) context;
-        Object view = Reflect.getField(controller, "mVolumeView");
-        if (view instanceof View) return ((View) view).getContext();
-        return null;
-    }
-
-    private static int windowTypeOf(Object controller) {
-        Object dialogController = Reflect.getField(controller, "mVolumePanelDialogController");
-        Object window = Reflect.getField(dialogController, "mWindow");
-        if (window instanceof android.view.Window) {
-            return ((android.view.Window) window).getAttributes().type;
-        }
-        return 2020; // Native HyperOS volume dialog window type (TYPE_NAVIGATION_BAR_PANEL).
-    }
-
-    private static void invokeInt(Object target, String name, int value) {
-        try {
-            Method method = Reflect.findMethodExact(target.getClass(), name, int.class);
-            if (method != null) method.invoke(target, value);
-        } catch (Throwable ignored) {
-        }
-    }
-
     private static void attachToView(Object viewObject) {
         if (!(viewObject instanceof View)) return;
         View view = (View) viewObject;
         if (!isNormalVolumePanelView(view)) return;
-        View expand = expandButton(view);
-        if (expand == null) return;
         try {
-            ensureExpandClick(view, expand);
-            installLockButton(view);
+            installLockRow(view);
             LockUi.init();
         } catch (Throwable t) {
-            warn("Unable to attach lock button to MIUI volume panel", t);
+            warn("Unable to attach lock row to MIUI volume panel", t);
         }
     }
 
-    private static View expandButton(View view) {
-        try {
-            Method method = Reflect.findMethodExact(view.getClass(), "getExpandButton");
-            if (method == null) return null;
-            Object result = method.invoke(view);
-            return result instanceof View ? (View) result : null;
-        } catch (Throwable ignored) {
-            return null;
+    /**
+     * Adds the lock capsule as an extra row of the native ringer area, i.e. directly under the
+     * collapsed column and above the stock mute / do-not-disturb buttons. It is a real child of
+     * the panel, so it receives touches like any other native button.
+     */
+    private static void installLockRow(View volumeView) {
+        ViewGroup ringer = ringerModeLayout(volumeView);
+        if (ringer == null) {
+            warn("MiuiRingerModeLayout not found; lock row skipped");
+            return;
         }
-    }
-
-    private static void ensureExpandClick(View volumeView, View expand) {
-        if (expand == null) return;
-        expand.setClickable(true);
-        expand.setOnClickListener(v -> {
-            // Let the controller's hook decide whether to show our panel or the stock expanded
-            // panel. This also keeps the three-dot usable when accessibility mode is off.
-            Object callback = Reflect.getField(volumeView, "mCallback");
-            if (callback == null) return;
-            try {
-                Method onExpand = Reflect.findMethodExact(callback.getClass(), "onExpandClicked");
-                if (onExpand != null) onExpand.invoke(callback);
-            } catch (Throwable t) {
-                warn("Unable to invoke volume panel expand callback", t);
-            }
-        });
-    }
-
-    private static void installLockButton(View volumeView) {
-        View ringer = ringerModeLayout(volumeView);
-        if (ringer == null) return;
-        Object parent = ringer.getParent();
-        if (!(parent instanceof ViewGroup)) return;
-        ViewGroup root = (ViewGroup) parent;
-
-        View existingRow = root.findViewWithTag(LOCK_ROW_TAG);
-        if (existingRow instanceof ViewGroup) {
-            LockToggleView existing = findLock((ViewGroup) existingRow);
-            if (existing != null) {
-                LockUi.register(existing);
-                return;
-            }
+        View existing = ringer.findViewWithTag(LOCK_ROW_TAG);
+        if (existing instanceof LockPill) {
+            LockUi.register((LockPill) existing);
+            return;
         }
-
-        FrameLayout row = new FrameLayout(volumeView.getContext());
+        Context context = volumeView.getContext();
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
         row.setTag(LOCK_ROW_TAG);
-        LockToggleView lock = new LockToggleView(volumeView.getContext());
-        lock.setOnClickListener(v -> LockUi.toggleLock(v.getContext()));
-        int size = Ui.dp(volumeView.getContext(), 40f);
-        FrameLayout.LayoutParams lockLp = new FrameLayout.LayoutParams(size, size, Gravity.CENTER);
-        lockLp.topMargin = Ui.dp(volumeView.getContext(), 4f);
-        lockLp.bottomMargin = Ui.dp(volumeView.getContext(), 4f);
-        row.addView(lock, lockLp);
-
-        int index = root.indexOfChild(ringer);
-        if (index < 0) index = root.getChildCount();
-        root.addView(row, index, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LockUi.register(lock);
-        try {
-            Method update = Reflect.findMethodExact(volumeView.getClass(), "updateVolumePanelSize");
-            if (update != null) update.invoke(volumeView);
-        } catch (Throwable ignored) {
+        int height = Ui.dp(context, 40f);
+        int top = Ui.dp(context, 6f);
+        int bottom = Ui.dp(context, 2f);
+        ViewGroup.LayoutParams rowLp;
+        if (ringer instanceof LinearLayout) {
+            LinearLayout.LayoutParams linear = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, height);
+            linear.topMargin = top;
+            linear.bottomMargin = bottom;
+            rowLp = linear;
+        } else {
+            rowLp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
         }
+
+        LockPill pill = new LockPill(context);
+        pill.setOnClickListener(v -> LockUi.toggleLock(v.getContext()));
+        row.addView(pill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        ringer.addView(row, 0, rowLp);
+        LockUi.register(pill);
+        resizePanel(volumeView);
     }
 
-    /** Re-run the native panel size calculation after the lock row is shown or hidden. */
-    public static void refreshPanelFor(View anchor) {
+    /** Re-runs the native size calculation so the added row fits inside the panel. */
+    public static void resizePanel(View anchor) {
         if (anchor == null) return;
         View current = anchor;
-        for (int i = 0; i < 6 && current != null; i++) {
+        for (int i = 0; i < 8 && current != null; i++) {
             if (VIEW.equals(current.getClass().getName())) {
                 try {
                     Method update = Reflect.findMethodExact(current.getClass(),
@@ -438,46 +356,22 @@ public final class MiuiVolumeHooks {
         }
     }
 
-    private static void adjustExpandBackground(Object motion) {
-        if (motion == null) return;
-        Object volumeObject = Reflect.getField(motion, "mVolumeView");
-        if (!(volumeObject instanceof View)) return;
-        View volumeView = (View) volumeObject;
-        Object rowObject = volumeView.findViewWithTag(LOCK_ROW_TAG);
-        if (!(rowObject instanceof View)) return;
-        View row = (View) rowObject;
-        if (row.getVisibility() != View.VISIBLE) return;
-        int extra = row.getHeight() > 0 ? row.getHeight() : Ui.dp(volumeView.getContext(), 48f);
-        Object bgObject = Reflect.getField(motion, "mExpandBgView");
-        if (!(bgObject instanceof View)) return;
-        View background = (View) bgObject;
-        ViewGroup.LayoutParams lp = background.getLayoutParams();
-        if (lp != null && lp.height > 0) {
-            lp.height += extra;
-            background.setLayoutParams(lp);
-        }
-    }
-
-    private static View ringerModeLayout(View volumeView) {
+    private static ViewGroup ringerModeLayout(View volumeView) {
         try {
             Method method = Reflect.findMethodExact(volumeView.getClass(), "getRingerModeLayout");
-            if (method == null) return null;
-            Object result = method.invoke(volumeView);
-            return result instanceof View ? (View) result : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static LockToggleView findLock(ViewGroup group) {
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (child instanceof LockToggleView) return (LockToggleView) child;
-            if (child instanceof ViewGroup) {
-                LockToggleView found = findLock((ViewGroup) child);
-                if (found != null) return found;
+            if (method != null) {
+                Object result = method.invoke(volumeView);
+                if (result instanceof ViewGroup) return (ViewGroup) result;
             }
+        } catch (Throwable ignored) {
         }
-        return null;
+        Object field = Reflect.getField(volumeView, "mRingerModeLayout");
+        if (field instanceof ViewGroup) return (ViewGroup) field;
+        if (field instanceof View) {
+            Object parent = ((View) field).getParent();
+            if (parent instanceof ViewGroup) return (ViewGroup) parent;
+        }
+        View found = volumeView.findViewById(0x7f0a02df);
+        return found instanceof ViewGroup ? (ViewGroup) found : null;
     }
 }

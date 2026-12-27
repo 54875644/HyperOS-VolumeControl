@@ -92,6 +92,18 @@ public final class AudioApps {
             entry.foreground = pkg.equals(foreground);
             out.add(entry);
         }
+        // Fallback for panels opened from a non-foreground context (boot, lock screen): treat the
+        // first actively playing app as the foreground one so the extra column still appears.
+        boolean hasForeground = false;
+        for (AppEntry entry : out) {
+            if (entry.foreground) {
+                hasForeground = true;
+                break;
+            }
+        }
+        if (!hasForeground && !out.isEmpty()) {
+            out.get(0).foreground = true;
+        }
         // Stable sort: foreground app first, then by label.
         Collections.sort(out, (a, b) -> {
             if (a.foreground != b.foreground) return a.foreground ? -1 : 1;

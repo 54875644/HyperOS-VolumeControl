@@ -39,26 +39,23 @@
 
 找到类后只安装一次 Hook。
 
-### 2. 三点按钮 → 新版分应用面板
+### 2. 原生展开面板 → 增量追加应用音量列
 
-- Hook `MiuiVolumeDialogView.showH(Runnable)` 与 `notifyAccessibilityChanged(boolean)`：执行原方法后，在 `volume_expand_button` 上安装点击监听，并在 `MiuiVolumeDialogView` 的 `volume_dialog_container` 与 `miui_volume_ringer_layout` 之间插入独立锁定行。
-- 点击三点时，监听器调用 `MiuiVolumeDialogView.mCallback.onExpandClicked()`，最终进入 `VolumePanelViewController.onExpandClicked()`。
-- Hook `VolumePanelViewController.onExpandClicked()`：
-  1. 同步读取最新配置；
-  2. 如果不是控制中心或全屏音量面板，则跳过，保留原生行为；
-  3. 读取原音量 Dialog 的窗口类型，显示 `VolumePanelHost`（透明全屏 `Dialog`）；
-  4. 调用原生 `dismissH(1)` 关闭旧的小音量面板，返回空，不再执行原生展开。
-- 新版面板由 `VolumeBarPanelView` 实现：原生 View 复刻系统竖向音量条与 Miuix 配色；第一页为媒体、前台播放应用、通话、铃声、闹钟五列，其他播放应用排第二页以后；支持横向滑动与页码点翻页。
-- 窗口属性在 `setContentView()` 之后设置，避免 Android 在安装 DecorView 时把 `MATCH_PARENT` 重置为 WRAP_CONTENT（上一版 115×1217 的细条问题）。窗口类型沿用原生音量 Dialog 的 `2020`，并设置透明背景、全屏、`Gravity.TOP` 与 trusted overlay。
+- 三点按钮完全不拦截：点击后仍走原生 `VolumePanelViewController.onExpandClicked()`，系统自己显示展开面板、播放原生展开动画、决定窗口尺寸。
+- Hook `VolumePanelViewController.updateExpandedH(boolean, boolean, boolean)`：原方法执行后（此时原生列已挂好）再追加我们的列；收起时（第一个参数为 false）撤销全部追加、恢复原生布局。
+- Hook `VolumePanelViewController.updateVolumeColumnH(VolumeColumn)`：原生重排某列后同步我们的列样式，防止被原生改回。
+- 应用音量列通过反射创建原生 `VolumeColumn`：无参构造 + `initColumn(Context, ViewGroup, int stream, boolean important, boolean needShowDialog, boolean expanded)`，因此外观、滑块材质、进度条与原生列完全一致；图标替换为应用图标，滑块最大值 1000，拖动直接调用 `AudioManager.setPlayerVolume`。
+- 第一页：原生四列 + 媒体列之后的应用列 = 五列。五列等比收窄为 48dp 宽、6dp 间距（5×48 + 5×6 = 270dp，仍在原生 274dp 内容宽内）；收窄记录在 `SAVED_LAYOUT` 中，收起或关闭功能时逐项还原。
+- 第二页及之后：隐藏原生列，按每页 5 个应用重建应用列；面板底部叠加一条原生风格的页码条（半透明胶囊 + 圆点），左右轻扫或点按翻页。页码条是追加的独立 View，不改变原生列容器层级。
+- 播放列表来自 `AudioManager.getActivePlaybackConfigurations()` + `registerAudioPlaybackCallback`（160ms 防抖）；前台任务不在播放时，把第一个活跃播放应用放在媒体之后，保证第一页仍为五列。
 
-### 3. 锁定按钮
+### 3. 锁定胶囊
 
-- 锁定行位于 `volume_dialog_container` 之后、`miui_volume_ringer_layout` 之前，即小面板的“媒体音量条下方、静音按钮上方”；按钮本身为 40dp Miuix 圆形图标按钮，不会覆盖音量条。
-- 点击后通过 `StateClient.setLockedAsync` 写入模块配置；
-- 关闭功能时按钮 GONE，其父行高度收缩为 0；
-- 注入后调用原生 `MiuiVolumeDialogView.updateVolumePanelSize()`；Hook `MiuiVolumeDialogMotion.updateExpandBgSize()`，在原生尺寸计算之后按锁定行的高度扩展 `mExpandBgView`，避免锁定行落到玻璃背景之外；
-- `LockUi` 监听配置变化，更新所有已注入按钮的图标 / 可见性；
-- 关闭“启用音量面板增强”时按钮隐藏，并清除锁定。
+- 在原生 `MiuiRingerModeLayout` 内部、静音 / 免打扰行之前追加一行：整行是一枚白色胶囊 `LockPill`，图标取插件原生 `ic_device_lock_off` / `ic_device_lock_on`，文案“锁定媒体音量”/“媒体音量已锁定 · 点按解锁”。
+- 因为它是原生面板内的真实子 View，点击区域、窗口触摸分发与系统按钮一致，不再出现“点了没反应”。
+- 点击通过 `StateClient.setLockedAsync` 写入模块配置；`LockUi` 监听配置变化刷新文案与图标。
+- 追加后调用原生 `MiuiVolumeDialogView.updateVolumePanelSize()` 让系统按新内容高度重新计算面板与玻璃背景；**不再** Hook `updateExpandBgSize`、不再手工加高 `mExpandBgView`（v1.1.2 右侧音量条背景被拉长即由此产生）。
+- 关闭“启用音量面板增强”时胶囊 GONE，面板回到原生高度。
 
 ### 4. 禁止原生媒体滑块拖动
 

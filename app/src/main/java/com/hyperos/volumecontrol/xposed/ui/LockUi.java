@@ -5,16 +5,17 @@ import android.media.AudioManager;
 import android.widget.Toast;
 
 import com.hyperos.volumecontrol.shared.VolumeState;
-import com.hyperos.volumecontrol.xposed.StateClient;
+import com.hyperos.volumecontrol.xposed.MiuiVolumeHooks;
 import com.hyperos.volumecontrol.xposed.NativeVolumeLock;
+import com.hyperos.volumecontrol.xposed.StateClient;
 
 import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-/** State and click handling for the media-volume lock button in the MIUI volume panel. */
+/** State and click handling for the media-volume lock capsule in the native panel. */
 public final class LockUi {
-    private static final Set<LockToggleView> LOCKS = Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<LockPill> LOCKS = Collections.newSetFromMap(new WeakHashMap<>());
     private static volatile boolean sListening = false;
 
     private LockUi() {
@@ -26,8 +27,8 @@ public final class LockUi {
         StateClient.addListener(state -> refreshAll());
     }
 
-    /** Register a button that should follow the module's lock state. */
-    public static void register(LockToggleView lock) {
+    /** Register a capsule that should follow the module's lock state. */
+    public static void register(LockPill lock) {
         if (lock == null) return;
         synchronized (LOCKS) {
             LOCKS.add(lock);
@@ -35,36 +36,34 @@ public final class LockUi {
         refresh(lock);
     }
 
-    public static void refresh(LockToggleView lock) {
+    public static void refresh(LockPill lock) {
         if (lock == null) return;
         VolumeState state = StateClient.get();
         boolean feature = state.enabled;
         boolean locked = feature && state.locked;
-        lock.setVisibility(feature ? android.view.View.VISIBLE : android.view.View.GONE);
+        int visibility = feature ? android.view.View.VISIBLE : android.view.View.GONE;
+        boolean changed = lock.getVisibility() != visibility || lock.isLocked() != locked;
+        lock.setVisibility(visibility);
         lock.setLocked(locked);
-        try {
-            com.hyperos.volumecontrol.xposed.MiuiVolumeHooks.refreshPanelFor(lock);
-        } catch (Throwable ignored) {
-        }
+        if (changed) MiuiVolumeHooks.resizePanel(lock);
     }
 
     public static void refreshAll() {
         synchronized (LOCKS) {
-            for (LockToggleView lock : LOCKS) {
+            for (LockPill lock : LOCKS) {
                 if (lock != null) refresh(lock);
             }
         }
-        // Keep the native media column visually unavailable while the lock is active.
+        // Keep the native media column unavailable while the lock is active.
         NativeVolumeLock.refreshCurrent();
     }
 
-    /** Called by the panel host after its click handler, kept public for the hook layer. */
+    /** Toggles the media-volume lock; callable from the capsule's click listener. */
     public static void toggleLock(Context context) {
         if (context == null) return;
         VolumeState state = StateClient.get();
         if (!state.enabled) return;
-        boolean locked = state.enabled && state.locked;
-        if (locked) {
+        if (state.locked) {
             StateClient.setLockedAsync(false, state.lockedIndex, state.lockedMax);
             toast(context, "已解锁媒体音量");
             return;
