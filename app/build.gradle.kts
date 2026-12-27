@@ -33,11 +33,11 @@ android {
         applicationId = "com.hyperos.volumecontrol"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.2"
 
         buildConfigField("String", "GITHUB_REPO", "\"54875644/HyperOS-VolumeControl\"")
-        buildConfigField("String", "RELEASE_TAG", "\"v1.1.0\"")
+        buildConfigField("String", "RELEASE_TAG", "\"v1.1.2\"")
     }
 
     signingConfigs {

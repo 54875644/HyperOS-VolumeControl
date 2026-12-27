@@ -31,7 +31,7 @@
 | 系统界面 | `16.03.251211.r`（`com.android.systemui`） |
 | 模块包名 | `com.hyperos.volumecontrol` |
 | 模块 App minSdk / targetSdk | 29 / 34（compileSdk 36） |
-| 模块版本 | 1.1.0（versionCode 2） |
+| 模块版本 | 1.1.2（versionCode 3） |
 
 - 仅对 **系统媒体流（`STREAM_MUSIC`）** 的锁定生效；通话音量、铃声音量、闹钟音量以及应用级音量不受锁定影响。
 - 分应用列表只包含当前处于播放状态且使用媒体用途 / 媒体控制流的应用，不枚举未播放的已安装应用；若某应用没有向系统注册 `AudioPlaybackConfiguration`，它不会出现在分页面板中。
