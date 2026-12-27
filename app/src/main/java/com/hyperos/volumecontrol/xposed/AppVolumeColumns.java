@@ -7,6 +7,7 @@ import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -77,6 +78,14 @@ public final class AppVolumeColumns {
     private static int sPage;
     private static long sInternalUntil;
     private static List<AudioApps.AppEntry> sApps = new ArrayList<>();
+    /**
+     * Native expand animation runs for 300 ms (miui_volume_expand_animation_duration). Inserting
+     * the extra column while the stock columns are still translating leaves it parked at the final
+     * x while the ringer column animates into the same place, so the two visibly overlap until
+     * the next native updateColumnH(). Do not touch the column strip during that window.
+     */
+    private static final long EXPAND_SETTLE_MS = 340L;
+    private static volatile long sExpandedAt;
 
     private static boolean sTouchActive;
     private static boolean sTouchSwiped;
@@ -101,6 +110,7 @@ public final class AppVolumeColumns {
         StateClient.refreshAsync();
         registerPlaybackCallback();
         sPage = 0;
+        if (!isExpanded(controller)) sExpandedAt = 0L;
         cancelPageAnimation(controller == null ? null : expandedContainer(controller));
         MAIN.removeCallbacks(RELOAD_AND_APPLY);
         MAIN.postDelayed(RELOAD_AND_APPLY, 60L);
@@ -111,8 +121,16 @@ public final class AppVolumeColumns {
         remember(controller);
         ensureStateListener();
         registerPlaybackCallback();
+        boolean expanded = isExpanded(controller);
+        long now = SystemClock.uptimeMillis();
+        if (expanded && sExpandedAt == 0L) sExpandedAt = now;
+        if (!expanded) sExpandedAt = 0L;
         MAIN.removeCallbacks(RELOAD_AND_APPLY);
-        MAIN.postDelayed(AppVolumeColumns::apply, 40L);
+        long delay = 40L;
+        if (expanded) {
+            delay = Math.max(40L, EXPAND_SETTLE_MS - (now - sExpandedAt));
+        }
+        MAIN.postDelayed(AppVolumeColumns::apply, delay);
     }
 
     /**
@@ -123,6 +141,7 @@ public final class AppVolumeColumns {
     public static void prepareCollapse() {
         if (sApplying) return;
         sApplying = true;
+        sExpandedAt = 0L;
         try {
             Object controller = sController;
             ViewGroup container = controller == null ? null : expandedContainer(controller);
@@ -277,6 +296,15 @@ public final class AppVolumeColumns {
     /** Re-applies the current page. Safe to call repeatedly. */
     public static void apply() {
         if (sApplying) return;
+        Object controller = sController;
+        if (controller != null && isExpanded(controller) && sExpandedAt != 0L) {
+            long wait = EXPAND_SETTLE_MS - (SystemClock.uptimeMillis() - sExpandedAt);
+            if (wait > 0L) {
+                MAIN.removeCallbacks(RELOAD_AND_APPLY);
+                MAIN.postDelayed(RELOAD_AND_APPLY, wait);
+                return;
+            }
+        }
         sApplying = true;
         try {
             applyInternal();
@@ -359,6 +387,7 @@ public final class AppVolumeColumns {
 
     /** Restores the stock panel to its untouched state. */
     private static void detach() {
+        sExpandedAt = 0L;
         Object controller = sController;
         ViewGroup container = controller == null ? null : expandedContainer(controller);
         if (container != null) clearOwnViews(container);
