@@ -15,7 +15,7 @@ import java.util.WeakHashMap;
 
 /** State and click handling for the media-volume lock capsule in the native panel. */
 public final class LockUi {
-    private static final Set<LockPill> LOCKS = Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<LockCircle> LOCKS = Collections.newSetFromMap(new WeakHashMap<>());
     private static volatile boolean sListening = false;
 
     private LockUi() {
@@ -28,7 +28,7 @@ public final class LockUi {
     }
 
     /** Register a capsule that should follow the module's lock state. */
-    public static void register(LockPill lock) {
+    public static void register(LockCircle lock) {
         if (lock == null) return;
         synchronized (LOCKS) {
             LOCKS.add(lock);
@@ -36,7 +36,7 @@ public final class LockUi {
         refresh(lock);
     }
 
-    public static void refresh(LockPill lock) {
+    public static void refresh(LockCircle lock) {
         if (lock == null) return;
         VolumeState state = StateClient.get();
         boolean feature = state.enabled;
@@ -50,7 +50,7 @@ public final class LockUi {
 
     public static void refreshAll() {
         synchronized (LOCKS) {
-            for (LockPill lock : LOCKS) {
+            for (LockCircle lock : LOCKS) {
                 if (lock != null) refresh(lock);
             }
         }

@@ -6,7 +6,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 
-import com.hyperos.volumecontrol.xposed.ui.LockPill;
+import com.hyperos.volumecontrol.xposed.ui.LockCircle;
 import com.hyperos.volumecontrol.xposed.ui.LockUi;
 import com.hyperos.volumecontrol.xposed.ui.Ui;
 
@@ -252,6 +252,11 @@ public final class MiuiVolumeHooks {
     }
 
     /** Shared logging entry for the other hook helpers. */
+    static void logInfo(String message) {
+        XposedModule module = sModule;
+        if (module != null) module.log(Log.INFO, TAG, message);
+    }
+
     static void logWarning(String message) {
         logWarning(message, null);
     }
@@ -305,15 +310,20 @@ public final class MiuiVolumeHooks {
             return;
         }
         View existing = ringer.findViewWithTag(LOCK_ROW_TAG);
-        if (existing instanceof LockPill) {
-            LockUi.register((LockPill) existing);
-            return;
+        if (existing instanceof ViewGroup) {
+            View child = ((ViewGroup) existing).getChildAt(0);
+            if (child instanceof LockCircle) {
+                LockUi.register((LockCircle) child);
+                return;
+            }
         }
         Context context = volumeView.getContext();
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         row.setTag(LOCK_ROW_TAG);
-        int height = Ui.dp(context, 40f);
+        int size = Ui.dp(context, 48f);
+        int height = Ui.dp(context, 48f);
         int top = Ui.dp(context, 6f);
         int bottom = Ui.dp(context, 2f);
         ViewGroup.LayoutParams rowLp;
@@ -327,13 +337,12 @@ public final class MiuiVolumeHooks {
             rowLp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
         }
 
-        LockPill pill = new LockPill(context);
-        pill.setOnClickListener(v -> LockUi.toggleLock(v.getContext()));
-        row.addView(pill, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LockCircle lock = new LockCircle(context);
+        lock.setOnClickListener(v -> LockUi.toggleLock(v.getContext()));
+        row.addView(lock, new LinearLayout.LayoutParams(size, size));
 
         ringer.addView(row, 0, rowLp);
-        LockUi.register(pill);
+        LockUi.register(lock);
         resizePanel(volumeView);
     }
 

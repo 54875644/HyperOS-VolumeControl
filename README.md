@@ -14,7 +14,7 @@
 - **默认五列第一页**：第一页变为 媒体音量 → 前台正在播放的应用 → 通话音量 → 铃声音量 → 闹钟音量，五列等比收窄（约 48dp，间距 6dp），总宽度仍与原四列一致；没有正在播放的应用时保持原生四列。
 - **分应用媒体音量**：其余正在播放音频的应用排到第二页及之后，轻扫底部页码条或点按即可翻页。
 - **调用系统原生分应用音量**：应用列表来自 `AudioManager.getActivePlaybackConfigurations()`，调节直接调用系统 `getPlayerVolume` / `setPlayerVolume`，不新建音频引擎或软件混音。
-- **媒体音量锁定**：在原生小音量面板的静音按钮上方新增一枚与系统按钮同款的白色胶囊“锁定媒体音量”；点击后锁定当前媒体音量（0% 也可锁定），再点一次解锁。
+- **媒体音量锁定**：在原生小音量面板的静音按钮上方新增一枚与系统按钮同款的白色圆形锁钮；点击后锁定当前媒体音量（0% 也可锁定），再点一次解锁。
   - 锁定后，物理音量键仍可呼出音量面板，但不能改变媒体音量；
   - 主面板媒体滑块会被置灰并屏蔽触摸，三点面板中的媒体滑块也不可调节；
   - 解锁后立即恢复调节。
@@ -65,8 +65,8 @@
 
 ### 锁定当前媒体音量
 
-- 在系统小音量面板中，点击静音按钮上方的 **「锁定媒体音量」白色胶囊** 即可锁定当前媒体音量；再次点击解锁。
-- 锁定后胶囊文案变为“媒体音量已锁定 · 点按解锁”并换成闭锁图标，同时提示“媒体音量已锁定（X%）”；锁定 0% 时同样生效。
+- 在系统小音量面板中，点击静音按钮上方的 **白色圆形锁钮** 即可锁定当前媒体音量；再次点击解锁。
+- 锁定后锁钮换成蓝底闭锁图标，同时提示“媒体音量已锁定（X%）”；锁定 0% 时同样生效。
 - 也可以打开模块 App，在“功能设置”中切换“锁定当前媒体音量”开关（使用前需先开启“启用音量面板增强”）。
 - 锁定期间：
   - 主音量面板媒体滑块透明度降低且无法触摸拖动；
@@ -86,7 +86,7 @@
 
 | 进程 | 入口 | 作用 |
 | --- | --- | --- |
-| `com.android.systemui` | `MiuiVolumeDialogView.showH` / `notifyAccessibilityChanged`（`miui.systemui.plugin`） | 找到原生面板后，在静音按钮上方追加一枚原生风格锁定胶囊 |
+| `com.android.systemui` | `MiuiVolumeDialogView.showH` / `notifyAccessibilityChanged`（`miui.systemui.plugin`） | 找到原生面板后，在静音按钮上方追加一枚与静音按钮同款的白色圆形锁钮 |
 | `com.android.systemui` | `VolumePanelViewController.updateExpandedH` / `updateVolumeColumnH` | 展开时在媒体音量列后追加应用音量列、等比收窄五列，收起时完整还原；三点按钮本身仍由系统处理 |
 | `com.android.systemui` | `VolumePanelViewController.showH` / `updateVolumeColumnH` | 锁定时给原生媒体音量列加触摸遮罩并禁用滑块 |
 | `com.android.systemui` | `AudioManager.setStreamVolume`（音量 UI 调用栈） | 锁定时阻止音量面板、媒体会话等 UI 路径写入媒体音量 |

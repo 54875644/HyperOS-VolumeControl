@@ -49,9 +49,9 @@
 - 第二页及之后：隐藏原生列，按每页 5 个应用重建应用列；面板底部叠加一条原生风格的页码条（半透明胶囊 + 圆点），左右轻扫或点按翻页。页码条是追加的独立 View，不改变原生列容器层级。
 - 播放列表来自 `AudioManager.getActivePlaybackConfigurations()` + `registerAudioPlaybackCallback`（160ms 防抖）；前台任务不在播放时，把第一个活跃播放应用放在媒体之后，保证第一页仍为五列。
 
-### 3. 锁定胶囊
+### 3. 锁定圆钮
 
-- 在原生 `MiuiRingerModeLayout` 内部、静音 / 免打扰行之前追加一行：整行是一枚白色胶囊 `LockPill`，图标取插件原生 `ic_device_lock_off` / `ic_device_lock_on`，文案“锁定媒体音量”/“媒体音量已锁定 · 点按解锁”。
+- 在原生 `MiuiRingerModeLayout` 内部、静音 / 免打扰行之前追加一行：一行只放一枚 48dp 白色圆形按钮 `LockCircle`，尺寸与静音、免打扰圆钮一致并同样居中；图标取插件原生 `ic_device_lock_off` / `ic_device_lock_on`，锁定时图标转为蓝色。
 - 因为它是原生面板内的真实子 View，点击区域、窗口触摸分发与系统按钮一致，不再出现“点了没反应”。
 - 点击通过 `StateClient.setLockedAsync` 写入模块配置；`LockUi` 监听配置变化刷新文案与图标。
 - 追加后调用原生 `MiuiVolumeDialogView.updateVolumePanelSize()` 让系统按新内容高度重新计算面板与玻璃背景；**不再** Hook `updateExpandBgSize`、不再手工加高 `mExpandBgView`（v1.1.2 右侧音量条背景被拉长即由此产生）。
