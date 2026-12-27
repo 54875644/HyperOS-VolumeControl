@@ -25,8 +25,9 @@
 
 ### 为什么不需要勾选 `miui.systemui.plugin`
 
-- `miui.systemui.plugin` 是 SystemUI 在运行时动态加载的插件 APK（设备路径 `/product/app/MIUISystemUIPlugin/`），音量面板类虽然来自该包，但**代码运行在 `com.android.systemui` 进程内**（同一 uid、同一 ClassLoader 树）。
-- LSPosed 的作用域按**宿主进程**注入，因此勾选“系统界面”即覆盖插件类；插件包自身不会启动独立进程，单独勾选它没有额外效果。
+- `miui.systemui.plugin` 是 SystemUI 在运行时动态加载的插件 APK（设备路径 `/product/app/MIUISystemUIPlugin/`）。音量面板类虽然来自该包，但本机日志证明它们是在 `com.android.systemui` 进程内加载和实例化的（Hook 日志由 SystemUI 进程输出），不是插件的独立进程。
+- 该插件包确实另有自己的进程（LSPosed 作用域列表中的 `miui.systemui.plugin/1000`），但那是给通知、手电筒等其他系统界面插件用的；音量面板不走那条进程。
+- LSPosed 的作用域按**宿主进程**注入，因此勾选“系统界面”即覆盖音量面板类；单独勾选 `miui.systemui.plugin` 不会改变音量面板的注入进程，也没有额外效果。
 - 分应用音量接口的调用身份同样是 SystemUI：其清单已声明 `MODIFY_AUDIO_ROUTING`、`MODIFY_AUDIO_SETTINGS`、`MODIFY_AUDIO_SETTINGS_PRIVILEGED`、`QUERY_AUDIO_STATE`、`STATUS_BAR_SERVICE` 等权限，增加作用域不会改变调用 uid 或权限。
 - 系统框架侧 `AudioService` / `MediaSessionRecord` 的 Hook 仍由 `system` 作用域负责；两侧都不能省略。
 
